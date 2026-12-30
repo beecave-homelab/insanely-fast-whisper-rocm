@@ -119,7 +119,7 @@ For local development, PDM (Python Development Master) is used to manage depende
    curl -sSL https://pdm-project.org/install-pdm.py | python3 -
    ```
 
-   Refer to the [official PDM documentation](https://pdm-project.org/latest/installation/) for other installation methods.
+   Use PDM 2.30.x or newer to read the version 4.6.0 lockfiles. Refer to the [official PDM documentation](https://pdm-project.org/latest/installation/) for other installation methods.
 
 3. Install project dependencies using PDM:
 
@@ -374,18 +374,18 @@ For code reviewers or contributors who need to run tests without a GPU or heavy 
 1. **Install lightweight dependencies:**
 
    ```bash
-   pip install -r requirements-reviewer.txt
+   pip install -r requirements-reviewer.txt -c constraints-no-heavy.txt
    ```
 
-2. **Run the CPU-safe test suite:**
-
-   The following command runs tests that do not require `torch` or a GPU. It excludes tests for CUDA, the full ASR backend, and server integration tests.
+2. **Run the reviewer-safe checks:**
 
    ```bash
-   pytest -q -k "not (cuda or webui or api_integration or asr_backend_generation_config or asr_backend_timestamp or api)"
+   ruff check .
+   ruff format --check .
+   pytest -q tests/test_setup_config.py
    ```
 
-   This ensures that core logic, utilities, and the dummy pipeline can be validated quickly in any environment.
+   The rest of the test suite imports PyTorch during collection, so filtering with `pytest -k` does not make it safe in an environment without PyTorch. Use a normal ROCm development environment for the full suite.
 
 ## Development
 
