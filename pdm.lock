@@ -5,7 +5,7 @@
 groups = ["default", "dev", "diarization", "rocm-7-0"]
 strategy = ["inherit_metadata"]
 lock_version = "4.6.0"
-content_hash = "sha256:c829301b76326c799c86eaba8804fa009bed6ac5f002d8117f8e8a5e3195146e"
+content_hash = "sha256:3c95c0bfe544066a70f58dba5126c7adf7c0e1d08168953124f5c5bc17fc475b"
 
 [[metadata.targets]]
 requires_python = ">=3.10,<3.14"
@@ -995,23 +995,21 @@ files = [
 
 [[package]]
 name = "fastapi"
-version = "0.162.5"
+version = "0.136.3"
 requires_python = ">=3.10"
 summary = "FastAPI framework, high performance, easy to learn, fast to code, ready for production"
 groups = ["default"]
 marker = "python_version >= \"3.10\" and python_version < \"3.14\""
 dependencies = [
     "annotated-doc>=0.0.2",
-    "anyio>=4.1.0",
-    "opentelemetry-api>=1.44.0",
     "pydantic>=2.9.0",
     "starlette>=0.46.0",
     "typing-extensions>=4.8.0",
     "typing-inspection>=0.4.2",
 ]
 files = [
-    {file = "fastapi-0.162.5-py3-none-any.whl", hash = "sha256:5303c67415fde762889ca337db79d27b755b8bd09cef314fa7a4340bb30bfd2b"},
-    {file = "fastapi-0.162.5.tar.gz", hash = "sha256:1ca37f64f61c99cebd38636e67525fb721c5e8c1169f07f2a35d73b0a63265d4"},
+    {file = "fastapi-0.136.3-py3-none-any.whl", hash = "sha256:3d2a69bdf04b7e9f3afa292c3bc7a98816bbfafa10bc9b45f3f3700d2f761620"},
+    {file = "fastapi-0.136.3.tar.gz", hash = "sha256:e487fae93ad408e6f47641ee4dfe389864fd7bec92e547ea8498fc13f43e83ab"},
 ]
 
 [[package]]
@@ -2322,7 +2320,7 @@ name = "opentelemetry-api"
 version = "1.46.2"
 requires_python = ">=3.10"
 summary = "OpenTelemetry Python API"
-groups = ["default", "diarization"]
+groups = ["diarization"]
 marker = "python_version >= \"3.10\" and python_version < \"3.14\""
 dependencies = [
     "typing-extensions>=4.5.0",
@@ -4226,7 +4224,7 @@ files = [
 
 [[package]]
 name = "transformers"
-version = "5.10.1"
+version = "5.10.4"
 requires_python = ">=3.10.0"
 summary = "Transformers: the model-definition framework for state-of-the-art machine learning models in text, vision, audio, and multimodal models, for both inference and training."
 groups = ["default"]
@@ -4243,8 +4241,8 @@ dependencies = [
     "typer",
 ]
 files = [
-    {file = "transformers-5.10.1-py3-none-any.whl", hash = "sha256:ccb919ea1b77338b44d0d45d23f7472081906b1bb6ed8e5f5cf4d692d1da03d4"},
-    {file = "transformers-5.10.1.tar.gz", hash = "sha256:31112d1dcdfcf9934242acbba891f44e2279ff74b9b8ba4595640e0e04195a3a"},
+    {file = "transformers-5.10.4-py3-none-any.whl", hash = "sha256:8c5b99b141b53619435a76629b0284f04d27ff46d788b463fc0ecb23b8ff130e"},
+    {file = "transformers-5.10.4.tar.gz", hash = "sha256:de37741509e64ccb88f7f5708beaf5b1914df447f5fe659f9c0fd95950413168"},
 ]
 
 [[package]]
