@@ -312,6 +312,37 @@ For detailed commands and options, see [`project-overview.md`](./project-overvie
 
 Use `--quiet` to minimize console output. In quiet mode, only the Rich progress bar (when attached to a TTY) and the final saved-path line(s) are shown. Intermediate logs/messages are suppressed. This also hides third-party Demucs/VAD progress and HIP/MIOpen warnings when stabilization is enabled. See the CLI section in [`project-overview.md`](./project-overview.md#quiet-mode---quiet) for details.
 
+### Speaker diarization (who spoke when)
+
+Diarization is available in the API, WebUI and CLI. It is opt-in by default.
+
+1. For a local PDM installation, include the `diarization` group alongside your ROCm group, for example `pdm install -G rocm-7-0 -G diarization`. The maintained container already includes the diarization dependencies.
+2. Accept the access conditions for [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) on Hugging Face.
+3. Set `HF_TOKEN` in the application's server/local `.env` and restart the API or WebUI if already running. Do not send the token in an API request.
+
+**API:** pass `diarize=true` as a multipart form field, not as transcription-prompt text. Choose `verbose_json` for timestamped segments with speaker labels. The default `json` response contains only the transcription text.
+
+```bash
+# Use port 8888 for the default Docker Compose API, or 8000 for local defaults.
+curl http://localhost:8888/v1/audio/transcriptions \
+  -F 'file=@audio_file.wav' \
+  -F 'response_format=verbose_json' \
+  -F 'diarize=true' \
+  -F 'num_speakers=2'
+```
+
+Omit `num_speakers` to let the model estimate the count, or use `min_speakers` and `max_speakers` instead. Successful diarization adds `diarized: true` and a `speaker` field (e.g. `SPEAKER_00`) to labeled segments. The same form options work on `/v1/audio/translations`.
+
+**WebUI:** expand **Speaker Diarization**, enable the checkbox, and choose automatic speaker detection or enter a known count/range. Download the JSON, TXT or SRT result to retain speaker labels.
+
+**CLI:**
+
+```bash
+python -m insanely_fast_whisper_rocm.cli transcribe audio_file.wav --diarize --num-speakers 2 --export-format all
+```
+
+The `cpu` diarization device is the most compatible option. Use `cuda` on ROCm only after checking your GPU setup. See [ROCm route testing](docs/rocm-route-testing.md) and the [configuration options](#configuration) for device selection and CPU fallback.
+
 ### Output Files and Filename Conventions
 
 The API uses standardized filename conventions for all output files to ensure consistency across different interfaces and file types. All generated files follow the pattern:
