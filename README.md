@@ -283,6 +283,18 @@ Access it at `http://localhost:7860` (default). Features include:
 
 For detailed launch options, see [`project-overview.md`](./project-overview.md#webui-gradio-interface-details).
 
+#### Review speaker labels
+
+After transcribing with diarization enabled, download the result JSON (or extract
+one JSON from a batch ZIP). Open **Speakers** in the result monitor and
+load that file. Rename existing speaker IDs, add a speaker when splitting a
+misidentified label, retag individual numbered turns, or merge two speakers.
+The reviewed TXT uses display names; the reviewed JSON preserves the original
+IDs and the new assignments and can be reopened to continue the review. The
+original transcription and downloads are untouched. This workflow does not
+require inference and cannot show confidence or overlapping speech because
+those data are not included in the exported transcription.
+
 ### CLI (Command Line Interface)
 
 The CLI is suitable for single-file transcription and translation.
