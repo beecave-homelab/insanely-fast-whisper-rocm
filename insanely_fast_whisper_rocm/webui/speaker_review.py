@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import math
+from collections import Counter
 from dataclasses import dataclass, replace
+from itertools import groupby
 from typing import Any
 
 import gradio as gr
@@ -12,7 +14,8 @@ import gradio as gr
 from insanely_fast_whisper_rocm.core.formatters import TxtFormatter
 from insanely_fast_whisper_rocm.webui.utils import save_temp_file
 
-_MAX_JSON_BYTES = 16 * 1024 * 1024
+_MAX_RAW_JSON_BYTES = 16 * 1024 * 1024
+_MAX_REVIEW_JSON_BYTES = 32 * 1024 * 1024
 _MAX_NAME_LENGTH = 100
 _UNASSIGNED = ""
 _REVIEW_FORMAT = "ifw-speaker-review-v1"
@@ -52,6 +55,16 @@ def _timestamp(value: object) -> float | None:
     return seconds
 
 
+def _valid_unicode(value: str) -> str:
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError(
+            "Invalid Unicode: use valid characters in the transcript or speaker labels."
+        ) from exc
+    return value
+
+
 def _speaker(value: object) -> str | None:
     if value is None:
         return None
@@ -62,7 +75,7 @@ def _speaker(value: object) -> str | None:
         or any(char in value for char in "\r\n\t")
     ):
         raise ValueError("A speaker ID is invalid.")
-    return value
+    return _valid_unicode(value)
 
 
 def _name(value: str) -> str:
@@ -75,7 +88,7 @@ def _name(value: str) -> str:
         or any(char in name for char in "\r\n\t")
     ):
         raise ValueError("Enter a single-line name of 1–100 characters.")
-    return name
+    return _valid_unicode(name)
 
 
 def _read_turn(item: object, *, reviewed: bool) -> ReviewTurn:
@@ -99,7 +112,7 @@ def _read_turn(item: object, *, reviewed: bool) -> ReviewTurn:
         assigned = _speaker(item.get("speaker_id"))
     else:
         original = assigned = _speaker(item.get("speaker"))
-    return ReviewTurn(start, end, item["text"], original, assigned)
+    return ReviewTurn(start, end, _valid_unicode(item["text"]), original, assigned)
 
 
 def load_review(data: bytes | None) -> SpeakerReview:
@@ -114,8 +127,8 @@ def load_review(data: bytes | None) -> SpeakerReview:
     Raises:
         ValueError: If the input is missing, malformed, or unsupported.
     """
-    if not data or len(data) > _MAX_JSON_BYTES:
-        raise ValueError("Choose a nonempty JSON file no larger than 16 MiB.")
+    if not data or len(data) > _MAX_REVIEW_JSON_BYTES:
+        raise ValueError("Choose a nonempty JSON file no larger than 32 MiB.")
     try:
         payload = json.loads(data)
     except (ValueError, UnicodeError, RecursionError) as exc:
@@ -124,6 +137,8 @@ def load_review(data: bytes | None) -> SpeakerReview:
         raise ValueError("Expected a single-file diarized transcription JSON object.")
 
     reviewed = payload.get("format") == _REVIEW_FORMAT
+    if not reviewed and len(data) > _MAX_RAW_JSON_BYTES:
+        raise ValueError("Choose a diarized source JSON no larger than 16 MiB.")
     if reviewed:
         source = payload.get("source")
         rows = payload.get("turns")
@@ -235,16 +250,30 @@ def review_text(review: SpeakerReview) -> str:
     Returns:
         Readable transcript with named speaker turns.
     """
-    return TxtFormatter.format({
-        "diarized": True,
-        "chunks": [
-            {
-                "text": turn.text,
-                "speaker": review.names.get(turn.speaker_id, "Unassigned"),
-            }
-            for turn in review.turns
-        ],
-    })
+    # Group by actual speaker identity; a display-name change is not a merge.
+    # When any name would be ambiguous, include IDs in all assigned labels so
+    # even a literal name matching a generated label remains distinguishable.
+    counts = Counter(review.names.values())
+    ambiguous = "Unassigned" in counts or any(count > 1 for count in counts.values())
+
+    def label(speaker_id: str | None) -> str:
+        if speaker_id is None:
+            return "Unassigned"
+        name = review.names[speaker_id]
+        if ambiguous:
+            return f"{name} (ID: {json.dumps(speaker_id, ensure_ascii=False)})"
+        return name
+
+    turns = (turn for turn in review.turns if turn.text.strip())
+    return "\n\n".join(
+        TxtFormatter.format({
+            "diarized": True,
+            "chunks": [
+                {"text": turn.text, "speaker": label(speaker_id)} for turn in group
+            ],
+        })
+        for speaker_id, group in groupby(turns, key=lambda turn: turn.speaker_id)
+    )
 
 
 def review_json(review: SpeakerReview) -> str:
@@ -252,8 +281,11 @@ def review_json(review: SpeakerReview) -> str:
 
     Returns:
         JSON with original IDs, reviewed IDs and display names.
+
+    Raises:
+        ValueError: If the serialized review exceeds the supported reopen limit.
     """
-    return json.dumps(
+    result = json.dumps(
         {
             "format": _REVIEW_FORMAT,
             "source": review.source,
@@ -271,8 +303,14 @@ def review_json(review: SpeakerReview) -> str:
             ],
         },
         ensure_ascii=False,
-        indent=2,
+        separators=(",", ":"),
     )
+    if len(result.encode("utf-8")) > _MAX_REVIEW_JSON_BYTES:
+        raise ValueError(
+            "This reviewed JSON exceeds 32 MiB and cannot be reopened. "
+            "Review smaller source exports separately. No downloads were prepared."
+        )
+    return result
 
 
 def _turn_list(review: SpeakerReview) -> str:
@@ -454,8 +492,11 @@ def create_speaker_review_ui() -> None:
         if review is None:
             return "Load a diarized JSON first.", hidden, hidden
         try:
+            serialized_review = review_json(review)
             txt_path = save_temp_file(review_text(review), "txt")
-            json_path = save_temp_file(review_json(review), "json")
+            json_path = save_temp_file(serialized_review, "json")
+        except ValueError as exc:
+            return str(exc), hidden, hidden
         except OSError:
             return "Could not save reviewed downloads. Try again.", hidden, hidden
         return (

@@ -132,6 +132,27 @@ def test_speaker_review_in_browser(tmp_path: Path) -> None:
             page.locator(".ifw-monitor").screenshot(
                 path=str(screenshot_dir / "desktop-speaker-review.png")
             )
+            # Renaming to a duplicate label is not a merge; IDs remain visible
+            # in the TXT preview and a prior download is no longer current.
+            choose("speaker-review-source", "Guest (REVIEW_SPEAKER_00)")
+            page.locator("#speaker-review-name input").fill("Host")
+            page.get_by_role("button", name="Rename speaker", exact=True).click()
+            playwright.expect(preview).to_have_value(
+                re.compile(
+                    r'Host \(ID: "SPEAKER_00"\).*\n\n\[Host \(ID: "REVIEW_SPEAKER_00"\)\]',
+                    re.S,
+                )
+            )
+            playwright.expect(
+                page.locator("#speaker-review-json").get_by_role("link")
+            ).to_have_count(0)
+            page.locator("#speaker-review-preview").screenshot(
+                path=str(screenshot_dir / "desktop-duplicate-labels.png")
+            )
+            choose("speaker-review-source", "Host (REVIEW_SPEAKER_00)")
+            page.locator("#speaker-review-name input").fill("Guest")
+            page.get_by_role("button", name="Rename speaker", exact=True).click()
+            playwright.expect(preview).to_have_value(re.compile(r"\[Guest\] Thanks"))
             # Merge all turns assigned to Guest into Host and invalidate stale downloads.
             choose("speaker-review-source", "Guest (REVIEW_SPEAKER_00)")
             choose("speaker-review-target", "Host (SPEAKER_00)")
