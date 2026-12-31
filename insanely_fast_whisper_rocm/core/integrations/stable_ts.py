@@ -7,6 +7,9 @@ Provides `stabilize_timestamps` to refine Whisper transcription results using
 from __future__ import annotations
 
 import logging
+import math
+import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from copy import deepcopy
 from pathlib import Path
@@ -14,6 +17,8 @@ from typing import Any
 
 from insanely_fast_whisper_rocm.utils import constants
 from insanely_fast_whisper_rocm.utils.timestamp_utils import (
+    TimestampError,
+    extract_timestamps,
     normalize_timestamp_format,
     validate_timestamps,
 )
@@ -84,18 +89,66 @@ def _convert_to_stable(result: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
-def _has_text(result: dict[str, Any]) -> bool:
-    """Return whether the original transcription contains any spoken text."""
+def _segment_text(segments: list[dict[str, Any]]) -> str:
+    """Collect segment text without inventing word boundaries.
+
+    Returns:
+        Concatenated segment text.
+    """
+    return "".join(
+        segment["text"]
+        for segment in segments
+        if isinstance(segment, dict) and isinstance(segment.get("text"), str)
+    )
+
+
+def _source_text(result: dict[str, Any]) -> str:
+    """Find the original transcription text even if aggregate text is absent.
+
+    Returns:
+        The available source transcription text.
+    """
     text = result.get("text")
     if isinstance(text, str) and text.strip():
-        return True
-    return any(
-        isinstance(segment, dict)
-        and isinstance(segment.get("text"), str)
-        and segment["text"].strip()
-        for key in ("segments", "chunks")
-        for segment in result.get(key) or []
+        return text
+    for key in ("segments", "chunks"):
+        text = _segment_text(result.get(key) or [])
+        if text.strip():
+            return text
+    return ""
+
+
+def _speech_key(text: str) -> str:
+    """Compare spoken content independently of case, punctuation, and spacing.
+
+    Returns:
+        A comparison key ignoring formatting differences.
+    """
+    return "".join(
+        char
+        for char in unicodedata.normalize("NFC", text).casefold()
+        if not char.isspace() and not unicodedata.category(char).startswith("P")
     )
+
+
+def _has_unusable_spoken_timestamp(result: dict[str, Any]) -> bool:
+    """Detect speech that would be discarded during timestamp normalization.
+
+    Returns:
+        True if a spoken segment has unusable timestamps.
+    """
+    for segment in result.get("segments") or result.get("chunks") or []:
+        if (
+            not isinstance(segment, dict)
+            or not isinstance(segment.get("text"), str)
+            or not segment["text"].strip()
+        ):
+            continue
+        try:
+            extract_timestamps(segment)
+        except TimestampError:
+            return True
+    return False
 
 
 def _merge_refined_result(
@@ -114,6 +167,8 @@ def _merge_refined_result(
             isinstance(segment, dict)
             and isinstance(segment.get("start"), (int, float))
             and isinstance(segment.get("end"), (int, float))
+            and math.isfinite(segment["start"])
+            and math.isfinite(segment["end"])
             and segment["end"] >= segment["start"]
             for segment in segments
         )
@@ -121,9 +176,25 @@ def _merge_refined_result(
         logger.warning("stable-ts (%s) returned no usable timestamp segments", path)
         return None
 
+    timestamps = [(segment["start"], segment["end"]) for segment in segments]
+    if timestamps != sorted(timestamps, key=lambda stamp: stamp[0]):
+        logger.warning("stable-ts (%s) returned unordered timestamps", path)
+        return None
+    if len(segments) > 1 and max(Counter(timestamps).values()) * 2 > len(segments):
+        logger.warning("stable-ts (%s) returned collapsed timestamps", path)
+        return None
+
+    original_text = _source_text(result)
     text = refined.get("text", result.get("text"))
-    if _has_text(result) and (not isinstance(text, str) or not text.strip()):
-        logger.warning("stable-ts (%s) returned empty transcription text", path)
+    segment_text = _segment_text(segments)
+    if original_text.strip() and (
+        not isinstance(text, str)
+        or not text.strip()
+        or not segment_text.strip()
+        or _speech_key(text) != _speech_key(original_text)
+        or _speech_key(segment_text) != _speech_key(original_text)
+    ):
+        logger.warning("stable-ts (%s) lost or altered spoken text", path)
         return None
 
     sample_count = min(10, len(segments))
@@ -200,6 +271,13 @@ def stabilize_timestamps(
         logger.error("Audio file not found for stabilization: %s", audio_path)
         if progress_cb:
             progress_cb("stable-ts: audio file not found; skipping")
+        return result
+
+    # Do not silently drop spoken chunks whose timestamps cannot be converted.
+    if _has_unusable_spoken_timestamp(result):
+        logger.warning("Spoken text has incomplete timestamps; skipping stabilization")
+        if progress_cb:
+            progress_cb("stable-ts: incomplete speech timestamps; skipping")
         return result
 
     # Prepare a stable-whisper–compatible dict

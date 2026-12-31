@@ -7,6 +7,7 @@ and format conversion to avoid duplication across the codebase.
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -123,14 +124,24 @@ def extract_timestamps(segment: dict[str, Any]) -> tuple[float, float] | None:
         timestamp = segment["timestamp"]
         if isinstance(timestamp, (list, tuple)) and len(timestamp) == 2:
             start, end = timestamp
-            if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+            if (
+                isinstance(start, (int, float))
+                and isinstance(end, (int, float))
+                and math.isfinite(start)
+                and math.isfinite(end)
+            ):
                 return (start, end)
 
     # Try start/end fields
     if "start" in segment and "end" in segment:
         start = segment["start"]
         end = segment["end"]
-        if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+        if (
+            isinstance(start, (int, float))
+            and isinstance(end, (int, float))
+            and math.isfinite(start)
+            and math.isfinite(end)
+        ):
             return (start, end)
 
     # No valid timestamps found

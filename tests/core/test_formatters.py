@@ -35,6 +35,11 @@ class TestTxtFormatter:
         }
         assert TxtFormatter.format(result) == "Hello world!"
 
+    def test_txt_formatter__null_text_recovers_fragments(self) -> None:
+        """Treat null aggregate text as missing and recover useful fragments."""
+        result = {"text": None, "chunks": [{"text": "Hello"}, {"text": " world!"}]}
+        assert TxtFormatter.format(result) == "Hello world!"
+
     def test_txt_formatter__empty_segments_recovers_chunks(self) -> None:
         """Fall back to chunks if stable segments have no usable text."""
         result = {
