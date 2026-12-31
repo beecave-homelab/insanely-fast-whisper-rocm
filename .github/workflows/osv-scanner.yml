@@ -26,6 +26,9 @@ permissions:
   security-events: write
   actions: read
 
+# TEST BRANCH ONLY: this branch deliberately re-introduces --skip-git to force a
+# scanner failure and verify the v2.8.1 gate fails the job (SF-1 acceptance).
+# Original comment below is from the fix branch.
 # Pinned to (the) v2.8.1 release of google/osv-scanner-action: this release adds
 # a "Check that the scan completed" gate to both reusable workflows, so a scanner
 # failure (e.g. an undefined CLI flag) fails the job instead of the reporter
@@ -40,6 +43,7 @@ jobs:
     with:
       scan-args: |-
         -r
+        --skip-git
         ./
 
   scan-pr:
@@ -48,4 +52,5 @@ jobs:
     with:
       scan-args: |-
         -r
+        --skip-git
         ./
