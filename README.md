@@ -338,9 +338,13 @@ batching, etc.) apply to each file. `--output-format` is an alias for the existi
   `/srv/incoming/team/meeting.wav` becomes `team/meeting.wav.srt` under the
   configured destination. With multiple distinct roots, each root gets a unique
   `<directory-name>-<path-hash>` subdirectory. Overlapping sources are deduplicated.
-- A file is skipped when every requested output exists, including after restart.
-  Existing output is preserved. To transcribe a replaced source or change model
-  settings, remove its old outputs or use a new destination. Keep the same source
+- A file is skipped when every requested output is a regular file, including after
+  restart. Existing output paths are never overwritten, even if a concurrent
+  writer creates one. The output filesystem must support hard links for atomic,
+  no-clobber publication. Occupied non-regular paths (such as symbolic links or
+  directories) are reported and skipped until they are removed. To transcribe a
+  replaced source or change model settings, remove its old outputs or use a new
+  destination. Keep the same source
   configuration across restarts and run only one watcher per output tree.
 - Failed decodes or exports are retried with exponential backoff from 5 to 60
   seconds. A failed task does not publish partially written transcripts. Files

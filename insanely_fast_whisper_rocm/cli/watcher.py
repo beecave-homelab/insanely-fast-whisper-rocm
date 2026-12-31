@@ -5,12 +5,14 @@ from __future__ import annotations
 import glob
 import hashlib
 import logging
+import stat
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
+from typing import Literal
 
 from insanely_fast_whisper_rocm.utils import constants
 
@@ -78,6 +80,21 @@ class _Pending:
     next_attempt: float = 0.0
 
 
+def _output_state(path: Path) -> Literal["missing", "regular", "occupied"]:
+    # lstat intentionally treats even dangling symlinks as occupied output paths.
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return "missing"
+    return "regular" if stat.S_ISREG(mode) else "occupied"
+
+
+class _OutputOccupiedError(RuntimeError):
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        super().__init__(f"Output path exists but is not a regular file: {path}")
+
+
 class DirectoryWatcher:
     """Poll one or more sources, deferring unstable files and retrying failures."""
 
@@ -107,6 +124,7 @@ class DirectoryWatcher:
         self._clock = clock
         self._on_saved = on_saved
         self._pending: dict[Path, _Pending] = {}
+        self._blocked_outputs: dict[Path, Path] = {}
         roots = {source.root for source in self._sources}
         # Distinguish files from independent source roots, including roots with
         # identical names, while preserving paths below each root.
@@ -146,7 +164,7 @@ class DirectoryWatcher:
             raise RuntimeError("Output subdirectory resolves outside --output-dir")
         parent.mkdir(parents=True, exist_ok=True)
         # Keep temporary and final outputs on the same filesystem for atomic
-        # renames. A decoder/export exception never creates final output files.
+        # no-clobber publication. A decoder/export exception never creates finals.
         with TemporaryDirectory(prefix=".ifw-watch-", dir=parent) as temp:
             staged = {fmt: Path(temp) / target.name for fmt, target in outputs.items()}
             logger.info("Transcribing %s", path)
@@ -155,17 +173,41 @@ class DirectoryWatcher:
                 return
             if _Signature.read(path) != signature:
                 raise RuntimeError("Input changed during transcription")
-            if not all(output.is_file() for output in staged.values()):
+            if not all(
+                _output_state(output) == "regular" for output in staged.values()
+            ):
                 raise RuntimeError(
                     "Transcription did not produce all requested outputs"
                 )
             for fmt, target in outputs.items():
-                # Preserve files already exported (e.g. after a previous partial
-                # publication or another copy of the input's output on startup).
-                if not target.is_file():
-                    staged[fmt].replace(target)
+                if stop.is_set():
+                    return
+                # A hard link publishes a complete file atomically and fails
+                # rather than replacing an occupied destination. In particular,
+                # a dangling symlink or a concurrent writer's output is preserved.
+                try:
+                    target.hardlink_to(staged[fmt])
+                except FileExistsError:
+                    state = _output_state(target)
+                    if state == "occupied":
+                        raise _OutputOccupiedError(target) from None
+                    if state == "missing":
+                        raise  # The competing path disappeared; retry later.
+                    logger.debug("Preserving existing output %s", target)
+                else:
                     if self._on_saved is not None:
                         self._on_saved(target)
+
+    def _block_output(self, source: Path, target: Path) -> None:
+        if self._blocked_outputs.get(source) != target:
+            logger.warning(
+                "Skipping %s: output %s is occupied by a non-regular file; "
+                "waiting for the path to become available",
+                source,
+                target,
+            )
+        self._blocked_outputs[source] = target
+        self._pending.pop(source, None)
 
     def scan_once(self, stop: Event) -> None:
         """Discover, settle, deduplicate and process eligible files once."""
@@ -173,12 +215,23 @@ class DirectoryWatcher:
         logger.debug("Watcher scan: %d media files", len(discovered))
         for path in self._pending.keys() - discovered.keys():
             del self._pending[path]
+        for path in self._blocked_outputs.keys() - discovered.keys():
+            del self._blocked_outputs[path]
         for path, root in sorted(discovered.items()):
             if stop.is_set():
                 break
             outputs = self._outputs(path, root)
             try:
-                if all(output.is_file() for output in outputs.values()):
+                states = {output: _output_state(output) for output in outputs.values()}
+                blocked = next(
+                    (output for output, state in states.items() if state == "occupied"),
+                    None,
+                )
+                if blocked is not None:
+                    self._block_output(path, blocked)
+                    continue
+                self._blocked_outputs.pop(path, None)
+                if all(state == "regular" for state in states.values()):
                     logger.debug("Skipping %s: output already exists", path)
                     self._pending.pop(path, None)
                     continue
@@ -207,6 +260,8 @@ class DirectoryWatcher:
                 continue
             try:
                 self._process_stable(path, outputs, signature, stop)
+            except _OutputOccupiedError as exc:
+                self._block_output(path, exc.path)
             except Exception as exc:
                 pending.attempts += 1
                 delay = min(_MAX_RETRY_DELAY, 5.0 * 2 ** min(pending.attempts - 1, 4))

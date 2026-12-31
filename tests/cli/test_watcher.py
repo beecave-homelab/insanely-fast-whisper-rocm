@@ -455,3 +455,96 @@ def test_watch_cli__retries_actual_export_error(
     assert result.exit_code == 0, (result.output, result.exception)
     assert failed and facade.call_count == 2
     assert "Hello world." in (dest / "recording.wav.json").read_text()
+
+
+def test_watcher_dangling_symlink__preserved_without_reprocessing(
+    tmp_path: Path,
+) -> None:
+    """Leave a non-regular output alone until its occupant is removed."""
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"media")
+    dest = tmp_path / "output"
+    dest.mkdir()
+    target = dest / "recording.wav.srt"
+    missing = dest / "missing.srt"
+    target.symlink_to(missing)
+    process = Mock(side_effect=_write_outputs)
+    clock = Clock()
+    watcher = _make_watcher(source, dest, process, clock)
+    stop = Event()
+
+    for now in (0, 10, 20, 100):
+        clock.now = now
+        watcher.scan_once(stop)
+    process.assert_not_called()
+    assert target.is_symlink() and target.readlink() == missing
+    assert not missing.exists()
+
+    target.unlink()
+    clock.now = 110
+    watcher.scan_once(stop)
+    clock.now = 120
+    watcher.scan_once(stop)
+    process.assert_called_once()
+    assert target.read_text() == "transcription:srt"
+    assert not target.is_symlink()
+
+
+def test_watcher_publication_race__preserves_concurrent_regular_file(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A file created right before publication wins without being overwritten."""
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"media")
+    dest = tmp_path / "output"
+    output = dest / "recording.wav.srt"
+    clock = Clock()
+    process = Mock(side_effect=_write_outputs)
+    watcher = _make_watcher(source, dest, process, clock)
+    original_link = Path.hardlink_to
+
+    def racing_link(target: Path, staged: Path) -> None:
+        if target == output:
+            target.write_text("concurrent result", encoding="utf-8")
+        original_link(target, staged)
+
+    monkeypatch.setattr(Path, "hardlink_to", racing_link)
+    stop = Event()
+    for now in (0, 10, 20):
+        clock.now = now
+        watcher.scan_once(stop)
+    assert output.read_text() == "concurrent result"
+    process.assert_called_once()
+    assert not list(dest.glob(".ifw-watch-*"))
+
+
+def test_watcher_publication_race__blocks_concurrent_symlink(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A newly occupied non-regular output does not cause repeated ASR retries."""
+    source = tmp_path / "recording.wav"
+    source.write_bytes(b"media")
+    dest = tmp_path / "output"
+    output = dest / "recording.wav.srt"
+    missing = dest / "missing.srt"
+    clock = Clock()
+    process = Mock(side_effect=_write_outputs)
+    watcher = _make_watcher(source, dest, process, clock)
+    original_link = Path.hardlink_to
+
+    def racing_link(target: Path, staged: Path) -> None:
+        if target == output:
+            target.symlink_to(missing)
+        original_link(target, staged)
+
+    monkeypatch.setattr(Path, "hardlink_to", racing_link)
+    stop = Event()
+    for now in (0, 10, 20, 100):
+        clock.now = now
+        watcher.scan_once(stop)
+    assert output.is_symlink() and output.readlink() == missing
+    assert not missing.exists()
+    process.assert_called_once()
+    assert not list(dest.glob(".ifw-watch-*"))
