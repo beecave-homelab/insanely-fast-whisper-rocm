@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import signal
 import sys
 import time
 from collections.abc import Callable, Generator
+from functools import partial
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import click
@@ -24,6 +27,11 @@ from insanely_fast_whisper_rocm.audio.processing import extract_audio_from_video
 from insanely_fast_whisper_rocm.cli.common_options import audio_options
 from insanely_fast_whisper_rocm.cli.facade import cli_facade
 from insanely_fast_whisper_rocm.cli.progress_tqdm import TqdmProgressReporter
+from insanely_fast_whisper_rocm.cli.watcher import (
+    DEFAULT_POLL_INTERVAL,
+    DEFAULT_STABLE_FOR,
+    DirectoryWatcher,
+)
 from insanely_fast_whisper_rocm.core.cancellation import CancellationToken
 from insanely_fast_whisper_rocm.core.errors import (
     DeviceNotFoundError,
@@ -105,17 +113,142 @@ def _suppress_output_fds() -> Generator[None, None, None]:
 # --------------------------------------------------------------------------- #
 
 
-@click.command(short_help="Transcribe an audio file")
-@audio_options
-def transcribe(audio_file: Path, **kwargs: object) -> None:
-    """Transcribe *audio_file* using Whisper models."""
-    # Was --export-format explicitly supplied?
+@click.command(short_help="Transcribe an audio file or watch media sources")
+@partial(audio_options, watch=True)
+@click.option(
+    "--watch",
+    multiple=True,
+    metavar="PATH_OR_GLOB",
+    help="Watch a directory, file, or quoted glob (repeatable).",
+)
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    help="Destination for watched transcriptions (required with --watch).",
+)
+@click.option(
+    "--poll-interval",
+    type=click.FloatRange(min=0.1),
+    default=DEFAULT_POLL_INTERVAL,
+    show_default=True,
+    help="Seconds between watch scans.",
+)
+@click.option(
+    "--stable-for",
+    type=click.FloatRange(min=0.1),
+    default=DEFAULT_STABLE_FOR,
+    show_default=True,
+    help="Minimum seconds media size and mtime must remain unchanged.",
+)
+def transcribe(
+    audio_file: Path | None,
+    watch: tuple[str, ...],
+    output_dir: Path | None,
+    poll_interval: float,
+    stable_for: float,
+    **kwargs: object,
+) -> None:
+    """Transcribe a media file or continuously process watched sources.
+
+    Raises:
+        click.UsageError: If input modes or their output settings conflict.
+    """
     ctx = click.get_current_context()
     kwargs["export_format_explicit"] = (
         ctx.get_parameter_source("export_format") == ParameterSource.COMMANDLINE
     )
-
+    if watch:
+        if any(not source.strip() for source in watch):
+            raise click.UsageError("--watch sources must not be empty.")
+        if audio_file is not None:
+            raise click.UsageError("AUDIO_FILE and --watch are mutually exclusive.")
+        if kwargs.get("output") is not None:
+            raise click.UsageError("Use --output-dir instead of --output with --watch.")
+        if output_dir is None:
+            raise click.UsageError("--output-dir is required with --watch.")
+        if not math.isfinite(poll_interval) or not math.isfinite(stable_for):
+            raise click.UsageError("Watch timing options must be finite.")
+        _watch_for_audio(watch, output_dir, poll_interval, stable_for, kwargs)
+        return
+    if output_dir is not None or any(
+        ctx.get_parameter_source(option) == ParameterSource.COMMANDLINE
+        for option in ("poll_interval", "stable_for")
+    ):
+        raise click.UsageError(
+            "--output-dir, --poll-interval and --stable-for require --watch."
+        )
+    if audio_file is None:
+        raise click.UsageError("Missing argument 'AUDIO_FILE' or option '--watch'.")
     _run_task(task="transcribe", audio_file=audio_file, **kwargs)
+
+
+def _watch_for_audio(
+    sources: tuple[str, ...],
+    output_dir: Path,
+    poll_interval: float,
+    stable_for: float,
+    kwargs: dict[str, object],
+) -> None:
+    # Match the existing precedence of legacy export flags.
+    export_format = str(kwargs.get("export_format", "json"))
+    for legacy in ("json", "srt", "txt", "all"):
+        if kwargs.get(f"export_{legacy}"):
+            export_format = legacy
+    formats = ("json", "txt", "srt") if export_format == "all" else (export_format,)
+    token = CancellationToken()
+    stop = Event()
+
+    def shutdown(_signum: int, _frame: object) -> None:
+        stop.set()
+        token.cancel()
+
+    def process(path: Path, outputs: dict[str, Path]) -> None:
+        try:
+            _run_task(
+                task="transcribe",
+                audio_file=path,
+                output_paths=outputs,
+                cancellation_token=token,
+                **kwargs,
+            )
+        except SystemExit as exc:
+            if exc.code == 130:
+                shutdown(0, None)
+            elif exc.code != 0:
+                raise RuntimeError(
+                    f"Transcription exited with status {exc.code}"
+                ) from exc
+
+    def show_saved(path: Path) -> None:
+        click.secho(f"💾 Saved {path.suffix[1:].upper()} to: {path}", fg="green")
+
+    if kwargs.get("debug"):
+        logging.getLogger().setLevel(logging.DEBUG)
+        logging.getLogger("insanely_fast_whisper_rocm").setLevel(logging.DEBUG)
+    elif kwargs.get("quiet"):
+        logging.getLogger().setLevel(logging.WARNING)
+        logging.getLogger("insanely_fast_whisper_rocm").setLevel(logging.ERROR)
+
+    watcher = DirectoryWatcher(
+        sources,
+        output_dir,
+        formats,
+        process,
+        poll_interval=poll_interval,
+        stable_for=stable_for,
+        on_saved=show_saved,
+    )
+    signals = [signal.SIGINT]
+    if hasattr(signal, "SIGTERM"):
+        signals.append(signal.SIGTERM)
+    previous_handlers = []
+    try:
+        for sig in signals:
+            previous_handlers.append((sig, signal.signal(sig, shutdown)))
+        watcher.run(stop)
+    finally:
+        for sig, handler in previous_handlers:
+            signal.signal(sig, handler)
 
 
 @click.command(short_help="Translate an audio file to English")
@@ -153,7 +286,14 @@ def _is_stabilization_corrupt(segments: list[dict[str, Any]]) -> bool:
     return (identical_count / len(segments)) > 0.5
 
 
-def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: ANN401
+def _run_task(
+    *,
+    task: str,
+    audio_file: Path,
+    output_paths: dict[str, Path] | None = None,
+    cancellation_token: CancellationToken | None = None,
+    **kwargs: Any,  # noqa: ANN401 - Click supplies heterogeneous values
+) -> None:
     """Execute *task* ("transcribe" or "translate") on *audio_file*.
 
     All CLI flags arrive in **kwargs.
@@ -225,7 +365,8 @@ def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: A
     processed_language = language or None
     temp_files: list[Path] = []
     reporter = TqdmProgressReporter(enabled=progress_enabled)
-    cancellation_token = CancellationToken()
+    owns_token = cancellation_token is None
+    cancellation_token = cancellation_token or CancellationToken()
 
     def _ensure_not_cancelled() -> None:
         """Raise an exception if the transcription has been cancelled.
@@ -247,9 +388,10 @@ def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: A
         previous_signal_handlers.append((sig, signal.getsignal(sig)))
         signal.signal(sig, lambda signum, frame: cancellation_token.cancel())
 
-    _register_signal(signal.SIGINT)
-    if hasattr(signal, "SIGTERM"):
-        _register_signal(signal.SIGTERM)
+    if owns_token:
+        _register_signal(signal.SIGINT)
+        if hasattr(signal, "SIGTERM"):
+            _register_signal(signal.SIGTERM)
 
     if benchmark:
         benchmark_flags = {
@@ -299,21 +441,19 @@ def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: A
         root_logger.setLevel(logging.WARNING)
         logging.getLogger("insanely_fast_whisper_rocm").setLevel(logging.ERROR)
 
-    # If a video file was supplied, extract its audio first
-    if audio_file.suffix.lower() in constants.SUPPORTED_VIDEO_FORMATS:
-        try:
-            reporter.on_postprocess_started("extract-audio")
-            audio_file = Path(extract_audio_from_video(video_path=str(audio_file)))
-            temp_files.append(audio_file)
-        finally:
-            reporter.on_postprocess_finished("extract-audio")
-
-    _ensure_not_cancelled()
-
     # ------------------------------------------------------------------ #
     # Execute the ASR backend via the facade                              #
     # ------------------------------------------------------------------ #
     try:
+        _ensure_not_cancelled()
+        # If a video file was supplied, extract its audio first.
+        if audio_file.suffix.lower() in constants.SUPPORTED_VIDEO_FORMATS:
+            try:
+                reporter.on_postprocess_started("extract-audio")
+                audio_file = Path(extract_audio_from_video(video_path=str(audio_file)))
+                temp_files.append(audio_file)
+            finally:
+                reporter.on_postprocess_finished("extract-audio")
         return_timestamps_value = False
         if not no_timestamps:
             return_timestamps_value = timestamp_type
@@ -486,7 +626,9 @@ def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: A
             progress_cb=reporter,
             quiet=quiet,
             cancellation_token=cancellation_token,
+            output_paths=output_paths,
         )
+        temp_files.clear()
 
     # ------------------------------------------------------------------ #
     # Error handling                                                      #
@@ -538,6 +680,8 @@ def _run_task(*, task: str, audio_file: Path, **kwargs: Any) -> None:  # noqa: A
             )
         sys.exit(1)
     finally:
+        if temp_files:
+            cleanup_temp_files([str(f) for f in temp_files])
         for sig, handler in previous_signal_handlers:
             signal.signal(sig, handler)
         if gpu_sampler is not None:
@@ -569,6 +713,7 @@ def _handle_output_and_benchmarks(
     progress_cb: ProgressCallback | None = None,
     quiet: bool = False,
     cancellation_token: CancellationToken | None = None,
+    output_paths: dict[str, Path] | None = None,
 ) -> None:
     """Handle file export and benchmark writing.
 
@@ -593,8 +738,10 @@ def _handle_output_and_benchmarks(
         progress_cb: Optional progress callback to report export progress.
         quiet: If True, suppress non-essential messages (e.g., benchmark line).
         cancellation_token: Optional cooperative cancellation token.
+        output_paths: Explicit temporary targets when watching media.
 
     Raises:
+        OSError: If a watched file export cannot be written.
         TranscriptionCancelledError: If cancellation is requested during export
             or benchmark collection.
     """
@@ -683,7 +830,9 @@ def _handle_output_and_benchmarks(
             formatted_by_format[fmt] = content
         ext = formatter.get_file_extension()
 
-        if output and export_format_explicit and fmt != "all":
+        if output_paths is not None:
+            output_path = output_paths[fmt]
+        elif output and export_format_explicit and fmt != "all":
             output_path = (
                 output if fmt == export_format else output.with_suffix(f".{ext}")
             )
@@ -714,9 +863,11 @@ def _handle_output_and_benchmarks(
                 output_path,
                 content_size,
             )
-            if not quiet:
+            if not quiet and output_paths is None:
                 click.secho(f"💾 Saved {fmt.upper()} to: {output_path}", fg="green")
         except OSError as exc:
+            if output_paths is not None:
+                raise
             click.secho(f"❌ Failed to save {fmt.upper()}: {exc}", fg="red", err=True)
         else:
             try:

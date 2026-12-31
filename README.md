@@ -14,7 +14,7 @@ A comprehensive Whisper-based speech recognition toolkit designed specifically t
 
 - **🔌 FastAPI Server**: RESTful API with OpenAI-compatible endpoints
 - **🎛️ Gradio WebUI**: Web-based interface for batch file processing with live progress tracking
-- **⚡ CLI Tools**: Command-line interface for single-file processing
+- **⚡ CLI Tools**: Command-line interface for single-file or watched-folder processing
 - **📦 Model Management**: Automatic Hugging Face model downloading and caching
 - **🏗️ Docker Support**: Full containerization with development and production configurations (now using PDM for dependency management in Docker builds)
 - **🎯 ROCm Integration**: AMD GPU [(ROCm v6.4 & v7.0)](https://repo.radeon.com/rocm/) support for accelerated inference
@@ -285,7 +285,7 @@ For detailed launch options, see [`project-overview.md`](./project-overview.md#w
 
 ### CLI (Command Line Interface)
 
-The CLI is suitable for single-file transcription and translation.
+The CLI supports single-file transcription and translation, as well as automatic folder transcription.
 
 Basic usage:
 
@@ -307,6 +307,81 @@ python -m insanely_fast_whisper_rocm.cli translate audio_file.mp3 --export-forma
 ```
 
 For detailed commands and options, see [`project-overview.md`](./project-overview.md#cli-command-line-interface-details).
+
+#### Watch folders (`--watch`)
+
+Run the transcription pipeline continuously on one or more files, directories, or
+quoted glob patterns. A directory is searched recursively. Do not supply a
+positional audio file or `--output` in watch mode; use `--output-dir` instead.
+
+```bash
+# Process existing recordings, then wait for new files
+insanely-fast-whisper-cli transcribe --watch /srv/incoming \
+  --output-dir /srv/transcriptions --export-format srt
+
+# Multiple source roots, with explicit polling and settling intervals
+insanely-fast-whisper-cli transcribe --watch /srv/incoming \
+  --watch '/srv/recordings/**/*.m4a' --output-dir /srv/transcriptions \
+  --poll-interval 5 --stable-for 10 --export-format all --debug
+```
+
+All normal transcription settings (model, language, device, timestamps,
+batching, etc.) apply to each file. `--output-format` is an alias for the existing
+`--export-format`; `all` generates JSON, TXT and SRT from a single transcription.
+
+- By default a scan runs every 5 seconds and media must have unchanged size and
+  modification time for at least 10 seconds before it is opened. Increase
+  `--stable-for` for slow transfers; no polling heuristic can detect a writer that
+  pauses longer than the settling period. Prefer copying to a temporary file with
+  an unsupported suffix and atomically renaming it to the final name when done.
+- Outputs mirror the source path, keeping the media suffix to avoid collisions.
+  `/srv/incoming/team/meeting.wav` becomes `team/meeting.wav.srt` under the
+  configured destination. With multiple distinct roots, each root gets a unique
+  `<directory-name>-<path-hash>` subdirectory. Overlapping sources are deduplicated.
+- A file is skipped when every requested output is a regular file, including after
+  restart. Existing output paths are never overwritten, even if a concurrent
+  writer creates one. The output filesystem must support hard links for atomic,
+  no-clobber publication. Occupied non-regular paths (such as symbolic links or
+  directories) are reported and skipped until they are removed. To transcribe a
+  replaced source or change model settings, remove its old outputs or use a new
+  destination. Keep the same source
+  configuration across restarts and run only one watcher per output tree.
+- Failed decodes or exports are retried with exponential backoff from 5 to 60
+  seconds. A failed task does not publish partially written transcripts. Files
+  that change during processing are reconsidered after they settle again.
+- `--debug` shows scanning, detection, skips and retry details. `SIGINT` (Ctrl+C)
+  and `SIGTERM` stop polling and request cooperative cancellation of active work.
+
+##### systemd example
+
+Install the CLI and its model dependencies in a dedicated environment, then
+adjust the user and paths in this example service to match your installation. The
+service user needs read access to the incoming files, write access to the output
+folder and access to the ROCm devices when configured for GPU inference.
+
+```ini
+[Unit]
+Description=Whisper folder transcription watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=whisper
+WorkingDirectory=/srv/whisper
+ExecStart=/srv/whisper/.venv/bin/insanely-fast-whisper-cli transcribe --watch /srv/incoming --output-dir /srv/transcriptions --export-format srt --no-progress
+Restart=on-failure
+KillSignal=SIGTERM
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+For containers, mount incoming and output paths as separate volumes, with the
+input mount read-only where practical and the output mount writable and persistent.
+Override the image's API-server command with the CLI watcher command and the
+container paths. Retain the deployment's normal ROCm device configuration.
 
 #### Quiet mode (`--quiet`)
 
@@ -358,7 +433,7 @@ The API uses standardized filename conventions for all output files to ensure co
 #### File Locations
 
 - **API**: Files are saved to the `transcripts/` directory when transcription saving is enabled
-- **CLI**: Results are saved to the `transcripts/` directory by default
+- **CLI**: Single-file results are saved to the `transcripts/` directory by default; watch mode uses deterministic names under `--output-dir`
 - **WebUI**: Files can be downloaded with standardized filenames and are temporarily stored for download
 
 #### Timestamp Configuration
