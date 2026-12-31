@@ -35,6 +35,7 @@ from insanely_fast_whisper_rocm.webui.handlers import (
     TranscriptionConfig,
     process_transcription_request,
 )
+from insanely_fast_whisper_rocm.webui.speaker_review import create_speaker_review_ui
 
 # Configure logger
 logger = logging.getLogger("insanely_fast_whisper_rocm.webui.ui")
@@ -522,6 +523,8 @@ def create_ui_components(
                                 interactive=False,
                                 elem_classes=["ifw-json"],
                             )
+                        with gr.TabItem("Speakers"):
+                            create_speaker_review_ui()
 
                 raw_result_state = gr.State()
 

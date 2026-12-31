@@ -25,6 +25,7 @@ paths:
                 response_format:
                   type: string
                   default: json
+                  description: Use verbose_json to include diarization labels and timestamps. The default json returns only text.
                 prompt:
                   type: string
                   nullable: true
@@ -40,6 +41,30 @@ paths:
                 chunk_length:
                   type: integer
                   default: 30
+                diarize:
+                  type: boolean
+                  default: false
+                  description: Enable speaker diarization. Set HF_TOKEN on the server and accept the gated model terms. The default can be overridden by DIARIZE_DEFAULT.
+                num_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Exact speaker count. Omit for auto-detection; do not combine with min_speakers or max_speakers.
+                min_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Optional minimum speaker count.
+                max_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Optional maximum speaker count.
+                diarization_device:
+                  type: string
+                  enum: [cpu, cuda, gpu]
+                  default: cpu
+                  description: Device for speaker diarization. gpu is an alias for cuda (also used on ROCm). The default can be overridden by DIARIZATION_DEVICE.
       responses:
         '200':
           description: Successful transcription
@@ -50,6 +75,24 @@ paths:
                 properties:
                   text:
                     type: string
+                  diarized:
+                    type: boolean
+                    description: Whether diarization was applied (verbose_json only).
+                  segments:
+                    type: array
+                    description: Timestamped segments (verbose_json only).
+                    items:
+                      type: object
+                      properties:
+                        start:
+                          type: number
+                        end:
+                          type: number
+                        text:
+                          type: string
+                        speaker:
+                          type: string
+                          description: Speaker ID when a speaker was assigned.
         '400':
           description: Bad request
 
@@ -74,6 +117,7 @@ paths:
                 response_format:
                   type: string
                   default: json
+                  description: Use verbose_json to include diarization labels and timestamps. The default json returns only text.
                 prompt:
                   type: string
                   nullable: true
@@ -89,6 +133,30 @@ paths:
                 chunk_length:
                   type: integer
                   default: 30
+                diarize:
+                  type: boolean
+                  default: false
+                  description: Enable speaker diarization. Set HF_TOKEN on the server and accept the gated model terms. The default can be overridden by DIARIZE_DEFAULT.
+                num_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Exact speaker count. Omit for auto-detection; do not combine with min_speakers or max_speakers.
+                min_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Optional minimum speaker count.
+                max_speakers:
+                  type: integer
+                  nullable: true
+                  minimum: 1
+                  description: Optional maximum speaker count.
+                diarization_device:
+                  type: string
+                  enum: [cpu, cuda, gpu]
+                  default: cpu
+                  description: Device for speaker diarization. gpu is an alias for cuda (also used on ROCm). The default can be overridden by DIARIZATION_DEVICE.
       responses:
         '200':
           description: Successful translation
@@ -99,5 +167,23 @@ paths:
                 properties:
                   text:
                     type: string
+                  diarized:
+                    type: boolean
+                    description: Whether diarization was applied (verbose_json only).
+                  segments:
+                    type: array
+                    description: Timestamped segments (verbose_json only).
+                    items:
+                      type: object
+                      properties:
+                        start:
+                          type: number
+                        end:
+                          type: number
+                        text:
+                          type: string
+                        speaker:
+                          type: string
+                          description: Speaker ID when a speaker was assigned.
         '400':
           description: Bad request

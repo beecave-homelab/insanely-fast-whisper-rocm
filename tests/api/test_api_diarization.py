@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 from tests.api.conftest import DUMMY_WAV_HEADER
+from yaml import safe_load
 
 from insanely_fast_whisper_rocm.core.errors import DiarizationError
 
@@ -371,3 +372,45 @@ def test_stabilized_flag_absent_when_not_requested(
     assert response.status_code == 200
     body = response.json()
     assert "stabilized" not in body
+
+
+@pytest.mark.parametrize("endpoint", ["transcriptions", "translations"])
+def test_openapi_diarization__documents_runtime_form_fields(
+    client: TestClient, endpoint: str
+) -> None:
+    """The checked-in OpenAPI documents the live diarization form parameters."""
+    spec_path = Path(__file__).resolve().parents[2] / "openapi.yaml"
+    documented = safe_load(spec_path.read_text(encoding="utf-8"))
+    live = client.get("/openapi.json").json()
+    path = f"/v1/audio/{endpoint}"
+    documented_schema = documented["paths"][path]["post"]["requestBody"]["content"][
+        "multipart/form-data"
+    ]["schema"]
+    live_ref = live["paths"][path]["post"]["requestBody"]["content"][
+        "multipart/form-data"
+    ]["schema"]["$ref"]
+    live_schema = live["components"]["schemas"][live_ref.rsplit("/", 1)[1]]
+
+    for field in (
+        "diarize",
+        "num_speakers",
+        "min_speakers",
+        "max_speakers",
+        "diarization_device",
+    ):
+        documented_field = documented_schema["properties"][field]
+        live_field = live_schema["properties"][field]
+        live_types = (
+            {variant["type"] for variant in live_field["anyOf"]}
+            if "anyOf" in live_field
+            else {live_field["type"]}
+        )
+        assert documented_field["type"] in live_types
+        assert field not in documented_schema.get("required", [])
+        assert field not in live_schema.get("required", [])
+
+    response = documented["paths"][path]["post"]["responses"]["200"]["content"][
+        "application/json"
+    ]["schema"]["properties"]
+    assert response["diarized"]["type"] == "boolean"
+    assert response["segments"]["items"]["properties"]["speaker"]["type"] == "string"

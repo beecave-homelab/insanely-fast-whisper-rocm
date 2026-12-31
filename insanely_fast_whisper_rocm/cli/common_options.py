@@ -21,7 +21,9 @@ from insanely_fast_whisper_rocm.utils import constants
 # ---------------------------------------------------------------------------
 
 
-def audio_options(func: Callable[..., None]) -> Callable[..., None]:
+def audio_options(
+    func: Callable[..., None], *, watch: bool = False
+) -> Callable[..., None]:
     """Attach common audio-processing CLI options to ``func``.
 
     The decorator adds the same set of arguments/options that were previously
@@ -37,6 +39,7 @@ def audio_options(func: Callable[..., None]) -> Callable[..., None]:
             "audio_file",
             type=click.Path(exists=True, path_type=Path),
             metavar="AUDIO_FILE",
+            required=not watch,
         ),
         # Model / device / dtype / batching
         click.option(
@@ -191,6 +194,8 @@ def audio_options(func: Callable[..., None]) -> Callable[..., None]:
         ),
         click.option(
             "--export-format",
+            "--output-format",
+            "export_format",
             type=click.Choice(["all", "json", "srt", "txt"], case_sensitive=False),
             default="json",
             help="Export format for the output.",

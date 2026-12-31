@@ -14,7 +14,7 @@ A comprehensive Whisper-based speech recognition toolkit designed specifically t
 
 - **🔌 FastAPI Server**: RESTful API with OpenAI-compatible endpoints
 - **🎛️ Gradio WebUI**: Web-based interface for batch file processing with live progress tracking
-- **⚡ CLI Tools**: Command-line interface for single-file processing
+- **⚡ CLI Tools**: Command-line interface for single-file or watched-folder processing
 - **📦 Model Management**: Automatic Hugging Face model downloading and caching
 - **🏗️ Docker Support**: Full containerization with development and production configurations (now using PDM for dependency management in Docker builds)
 - **🎯 ROCm Integration**: AMD GPU [(ROCm v6.4 & v7.0)](https://repo.radeon.com/rocm/) support for accelerated inference
@@ -283,9 +283,21 @@ Access it at `http://localhost:7860` (default). Features include:
 
 For detailed launch options, see [`project-overview.md`](./project-overview.md#webui-gradio-interface-details).
 
+#### Review speaker labels
+
+After transcribing with diarization enabled, download the result JSON (or extract
+one JSON from a batch ZIP). Open **Speakers** in the result monitor and
+load that file. Rename existing speaker IDs, add a speaker when splitting a
+misidentified label, retag individual numbered turns, or merge two speakers.
+The reviewed TXT uses display names; the reviewed JSON preserves the original
+IDs and the new assignments and can be reopened to continue the review. The
+original transcription and downloads are untouched. This workflow does not
+require inference and cannot show confidence or overlapping speech because
+those data are not included in the exported transcription.
+
 ### CLI (Command Line Interface)
 
-The CLI is suitable for single-file transcription and translation.
+The CLI supports single-file transcription and translation, as well as automatic folder transcription.
 
 Basic usage:
 
@@ -308,9 +320,115 @@ python -m insanely_fast_whisper_rocm.cli translate audio_file.mp3 --export-forma
 
 For detailed commands and options, see [`project-overview.md`](./project-overview.md#cli-command-line-interface-details).
 
+#### Watch folders (`--watch`)
+
+Run the transcription pipeline continuously on one or more files, directories, or
+quoted glob patterns. A directory is searched recursively. Do not supply a
+positional audio file or `--output` in watch mode; use `--output-dir` instead.
+
+```bash
+# Process existing recordings, then wait for new files
+insanely-fast-whisper-cli transcribe --watch /srv/incoming \
+  --output-dir /srv/transcriptions --export-format srt
+
+# Multiple source roots, with explicit polling and settling intervals
+insanely-fast-whisper-cli transcribe --watch /srv/incoming \
+  --watch '/srv/recordings/**/*.m4a' --output-dir /srv/transcriptions \
+  --poll-interval 5 --stable-for 10 --export-format all --debug
+```
+
+All normal transcription settings (model, language, device, timestamps,
+batching, etc.) apply to each file. `--output-format` is an alias for the existing
+`--export-format`; `all` generates JSON, TXT and SRT from a single transcription.
+
+- By default a scan runs every 5 seconds and media must have unchanged size and
+  modification time for at least 10 seconds before it is opened. Increase
+  `--stable-for` for slow transfers; no polling heuristic can detect a writer that
+  pauses longer than the settling period. Prefer copying to a temporary file with
+  an unsupported suffix and atomically renaming it to the final name when done.
+- Outputs mirror the source path, keeping the media suffix to avoid collisions.
+  `/srv/incoming/team/meeting.wav` becomes `team/meeting.wav.srt` under the
+  configured destination. With multiple distinct roots, each root gets a unique
+  `<directory-name>-<path-hash>` subdirectory. Overlapping sources are deduplicated.
+- A file is skipped when every requested output is a regular file, including after
+  restart. Existing output paths are never overwritten, even if a concurrent
+  writer creates one. The output filesystem must support hard links for atomic,
+  no-clobber publication. Occupied non-regular paths (such as symbolic links or
+  directories) are reported and skipped until they are removed. To transcribe a
+  replaced source or change model settings, remove its old outputs or use a new
+  destination. Keep the same source
+  configuration across restarts and run only one watcher per output tree.
+- Failed decodes or exports are retried with exponential backoff from 5 to 60
+  seconds. A failed task does not publish partially written transcripts. Files
+  that change during processing are reconsidered after they settle again.
+- `--debug` shows scanning, detection, skips and retry details. `SIGINT` (Ctrl+C)
+  and `SIGTERM` stop polling and request cooperative cancellation of active work.
+
+##### systemd example
+
+Install the CLI and its model dependencies in a dedicated environment, then
+adjust the user and paths in this example service to match your installation. The
+service user needs read access to the incoming files, write access to the output
+folder and access to the ROCm devices when configured for GPU inference.
+
+```ini
+[Unit]
+Description=Whisper folder transcription watcher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=whisper
+WorkingDirectory=/srv/whisper
+ExecStart=/srv/whisper/.venv/bin/insanely-fast-whisper-cli transcribe --watch /srv/incoming --output-dir /srv/transcriptions --export-format srt --no-progress
+Restart=on-failure
+KillSignal=SIGTERM
+TimeoutStopSec=120
+
+[Install]
+WantedBy=multi-user.target
+```
+
+For containers, mount incoming and output paths as separate volumes, with the
+input mount read-only where practical and the output mount writable and persistent.
+Override the image's API-server command with the CLI watcher command and the
+container paths. Retain the deployment's normal ROCm device configuration.
+
 #### Quiet mode (`--quiet`)
 
 Use `--quiet` to minimize console output. In quiet mode, only the Rich progress bar (when attached to a TTY) and the final saved-path line(s) are shown. Intermediate logs/messages are suppressed. This also hides third-party Demucs/VAD progress and HIP/MIOpen warnings when stabilization is enabled. See the CLI section in [`project-overview.md`](./project-overview.md#quiet-mode---quiet) for details.
+
+### Speaker diarization (who spoke when)
+
+Diarization is available in the API, WebUI and CLI. It is opt-in by default.
+
+1. For a local PDM installation, include the `diarization` group alongside your ROCm group, for example `pdm install -G rocm-7-0 -G diarization`. The maintained container already includes the diarization dependencies.
+2. Accept the access conditions for [pyannote/speaker-diarization-3.1](https://huggingface.co/pyannote/speaker-diarization-3.1) and [pyannote/segmentation-3.0](https://huggingface.co/pyannote/segmentation-3.0) on Hugging Face.
+3. Set `HF_TOKEN` in the application's server/local `.env` and restart the API or WebUI if already running. Do not send the token in an API request.
+
+**API:** pass `diarize=true` as a multipart form field, not as transcription-prompt text. Choose `verbose_json` for timestamped segments with speaker labels. The default `json` response contains only the transcription text.
+
+```bash
+# Use port 8888 for the default Docker Compose API, or 8000 for local defaults.
+curl http://localhost:8888/v1/audio/transcriptions \
+  -F 'file=@audio_file.wav' \
+  -F 'response_format=verbose_json' \
+  -F 'diarize=true' \
+  -F 'num_speakers=2'
+```
+
+Omit `num_speakers` to let the model estimate the count, or use `min_speakers` and `max_speakers` instead. Successful diarization adds `diarized: true` and a `speaker` field (e.g. `SPEAKER_00`) to labeled segments. The same form options work on `/v1/audio/translations`.
+
+**WebUI:** expand **Speaker Diarization**, enable the checkbox, and choose automatic speaker detection or enter a known count/range. Download the JSON, TXT or SRT result to retain speaker labels.
+
+**CLI:**
+
+```bash
+python -m insanely_fast_whisper_rocm.cli transcribe audio_file.wav --diarize --num-speakers 2 --export-format all
+```
+
+The `cpu` diarization device is the most compatible option. Use `cuda` on ROCm only after checking your GPU setup. See [ROCm route testing](docs/rocm-route-testing.md) and the [configuration options](#configuration) for device selection and CPU fallback.
 
 ### Output Files and Filename Conventions
 
@@ -327,7 +445,7 @@ The API uses standardized filename conventions for all output files to ensure co
 #### File Locations
 
 - **API**: Files are saved to the `transcripts/` directory when transcription saving is enabled
-- **CLI**: Results are saved to the `transcripts/` directory by default
+- **CLI**: Single-file results are saved to the `transcripts/` directory by default; watch mode uses deterministic names under `--output-dir`
 - **WebUI**: Files can be downloaded with standardized filenames and are temporarily stored for download
 
 #### Timestamp Configuration
