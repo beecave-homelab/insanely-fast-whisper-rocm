@@ -281,6 +281,29 @@ Access it at `http://localhost:7860` (default). Features include:
 - Real-time progress tracking
 - ZIP downloads (TXT, JSON, SRT)
 
+Browser submissions are queued on the server, independently of the connection.
+Refreshing the page or reopening the WebUI in the same browser profile restores
+the latest job, including its status and result if it completed while
+disconnected. A browser can have one queued or running job at a time; submitting
+again while it is active does not restart it. Use **Cancel active job** to
+request cooperative cancellation.
+
+Recovery requires browser local storage and the same running WebUI server.
+It does not survive a server restart, clearing site data, or switching browser
+profiles. Treat shared browser profiles as shared access to their jobs. Completed
+job state is retained for one hour by default (or until a newer job is submitted
+in that browser); configure `WHISPER_WEBUI_JOB_RETENTION_SECONDS` to change this.
+The registry also bounds retained results to the most recent 32 completed jobs.
+Browser job exports are isolated in per-job subdirectories of
+`WHISPER_TRANSCRIPTS_DIR/webui-jobs`; when saving is off, temporary exports in
+those directories are removed on expiry or replacement while the server is
+running. A server crash can leave exports on disk. Existing browser
+download links are not an authentication mechanism; keep this local service
+behind your normal access controls.
+
+The existing `/transcribe_audio_v2` Gradio client endpoint remains synchronous/
+streamed and does not participate in browser reconnection.
+
 For detailed launch options, see [`project-overview.md`](./project-overview.md#webui-gradio-interface-details).
 
 ### CLI (Command Line Interface)

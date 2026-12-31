@@ -434,6 +434,17 @@ DEFAULT_RESPONSE_FORMAT = "json"
 WEBUI_HOST = os.getenv("WEBUI_HOST", "0.0.0.0")  # WebUI server host
 WEBUI_PORT = int(os.getenv("WEBUI_PORT", "7860"))  # WebUI server port
 DEV_WEBUI_PORT = int(os.getenv("DEV_WEBUI_PORT", "7862"))  # Development WebUI port
+try:
+    WEBUI_JOB_RETENTION_SECONDS = int(
+        os.getenv("WHISPER_WEBUI_JOB_RETENTION_SECONDS", "3600")
+    )
+    if WEBUI_JOB_RETENTION_SECONDS < 1:
+        WEBUI_JOB_RETENTION_SECONDS = 3600
+        logger.warning("Non-positive WHISPER_WEBUI_JOB_RETENTION_SECONDS; using 3600")
+except ValueError:
+    logger.warning("Invalid WHISPER_WEBUI_JOB_RETENTION_SECONDS; using 3600")
+    WEBUI_JOB_RETENTION_SECONDS = 3600
+
 
 # API version (tests expect a specific string). Prefer package metadata but
 # fall back to the expected default for local/test runs.

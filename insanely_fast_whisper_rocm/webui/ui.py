@@ -7,6 +7,9 @@ including file upload, processing controls, and result display components.
 import logging
 import threading
 from collections.abc import Generator
+from copy import deepcopy
+from functools import partial
+from pathlib import Path
 from queue import Empty, Queue
 from typing import Any, Literal, cast
 
@@ -34,6 +37,13 @@ from insanely_fast_whisper_rocm.webui.handlers import (
     FileHandlingConfig,
     TranscriptionConfig,
     process_transcription_request,
+)
+from insanely_fast_whisper_rocm.webui.jobs import (
+    TRANSCRIPTION_SLOT,
+    JobProgress,
+    JobRegistry,
+    create_job_registry,
+    valid_owner,
 )
 
 # Configure logger
@@ -260,6 +270,57 @@ def _create_file_handling_ui() -> tuple[gr.Checkbox, gr.Textbox]:
     return save_transcriptions, temp_uploads_dir
 
 
+def _request_config(
+    model_name: str,
+    device: str,
+    batch_size: int,
+    timestamp_type: str,
+    language: str,
+    task: str,
+    dtype: str,
+    whisper_chunk_length: int,
+    stabilize: bool,
+    demucs: bool,
+    vad: bool,
+    vad_threshold: float,
+    diarize: bool,
+    num_speakers: int,
+    min_speakers: int,
+    max_speakers: int,
+    diarization_device: str,
+) -> TranscriptionConfig:
+    """Translate UI controls to the shared handler configuration.
+
+    Returns:
+        Configuration for the transcription handler.
+    """
+    transcription_cfg = TranscriptionConfig(
+        model=model_name,
+        device=device,
+        batch_size=batch_size,
+        timestamp_type=cast("Literal['chunk', 'word']", timestamp_type),
+        language=language,
+        task=cast("Literal['transcribe', 'translate']", task),
+        dtype=dtype,
+        chunk_length=whisper_chunk_length,
+        chunk_duration=None,
+        chunk_overlap=None,
+    )
+    # Inject stabilization options
+    transcription_cfg.stabilize = stabilize
+    transcription_cfg.demucs = demucs
+    transcription_cfg.vad = vad
+    transcription_cfg.vad_threshold = vad_threshold
+    # Inject diarization options
+    transcription_cfg.diarize = diarize
+    transcription_cfg.num_speakers = num_speakers if num_speakers > 0 else None
+    transcription_cfg.min_speakers = min_speakers if min_speakers > 0 else None
+    transcription_cfg.max_speakers = max_speakers if max_speakers > 0 else None
+    transcription_cfg.diarization_device = diarization_device
+
+    return transcription_cfg
+
+
 def _process_transcription_request_wrapper(
     audio_paths: list[str],
     model_name: str,
@@ -300,34 +361,30 @@ def _process_transcription_request_wrapper(
     status_queue: Queue[object] = Queue()
     progress_proxy = _StatusStreamingProgressProxy(progress, status_queue)
 
-    transcription_cfg = TranscriptionConfig(
-        model=model_name,
-        device=device,
-        batch_size=batch_size,
-        timestamp_type=cast("Literal['chunk', 'word']", timestamp_type),
-        language=language,
-        task=cast("Literal['transcribe', 'translate']", task),
-        dtype=dtype,
-        chunk_length=whisper_chunk_length,
-        chunk_duration=None,
-        chunk_overlap=None,
+    transcription_cfg = _request_config(
+        model_name,
+        device,
+        batch_size,
+        timestamp_type,
+        language,
+        task,
+        dtype,
+        whisper_chunk_length,
+        stabilize,
+        demucs,
+        vad,
+        vad_threshold,
+        diarize,
+        num_speakers,
+        min_speakers,
+        max_speakers,
+        diarization_device,
     )
     file_handling_cfg = FileHandlingConfig(
         save_transcriptions=save_transcriptions,
         # Downloads are served only from the configured, launch-allowed directory.
         temp_uploads_dir=DEFAULT_TRANSCRIPTS_DIR,
     )
-    # Inject stabilization options
-    transcription_cfg.stabilize = stabilize
-    transcription_cfg.demucs = demucs
-    transcription_cfg.vad = vad
-    transcription_cfg.vad_threshold = vad_threshold
-    # Inject diarization options
-    transcription_cfg.diarize = diarize
-    transcription_cfg.num_speakers = num_speakers if num_speakers > 0 else None
-    transcription_cfg.min_speakers = min_speakers if min_speakers > 0 else None
-    transcription_cfg.max_speakers = max_speakers if max_speakers > 0 else None
-    transcription_cfg.diarization_device = diarization_device
 
     final_result: tuple[object, ...] | None = None
     final_error: Exception | None = None
@@ -336,12 +393,13 @@ def _process_transcription_request_wrapper(
         """Run transcription in background and signal stream completion."""
         nonlocal final_result, final_error
         try:
-            final_result = process_transcription_request(
-                audio_paths=audio_paths,
-                transcription_config=transcription_cfg,
-                file_handling_config=file_handling_cfg,
-                progress_tracker=cast(Any, progress_proxy),
-            )
+            with TRANSCRIPTION_SLOT:
+                final_result = process_transcription_request(
+                    audio_paths=audio_paths,
+                    transcription_config=transcription_cfg,
+                    file_handling_config=file_handling_cfg,
+                    progress_tracker=cast(Any, progress_proxy),
+                )
         except Exception as exc:  # noqa: BLE001 - pragma: no cover - defensive passthrough to main thread
             final_error = exc
         finally:
@@ -428,6 +486,162 @@ def _build_transcription_start_status(audio_paths: list[str]) -> tuple[object, .
     )
 
 
+_BROWSER_OWNER_JS = """
+(owner, ...inputs) => {
+    try {
+        const key = "ifw-browser-job-v1:" + window.location.pathname;
+        let token = window.localStorage.getItem(key);
+        if (!/^[0-9a-f]{64}$/.test(token || "")) {
+            const bytes = new Uint8Array(32);
+            window.crypto.getRandomValues(bytes);
+            token = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+            window.localStorage.setItem(key, token);
+        }
+        return [token, ...inputs];
+    } catch (_) {
+        return [null, ...inputs];
+    }
+}
+"""
+
+
+def _start_browser_transcription(
+    registry: JobRegistry,
+    owner: str | None,
+    audio_paths: list[str] | None,
+    model_name: str,
+    device: str,
+    batch_size: int,
+    timestamp_type: str,
+    language: str,
+    task: str,
+    dtype: str,
+    whisper_chunk_length: int,
+    stabilize: bool,
+    demucs: bool,
+    vad: bool,
+    vad_threshold: float,
+    diarize: bool,
+    num_speakers: int,
+    min_speakers: int,
+    max_speakers: int,
+    diarization_device: str,
+    save_transcriptions: bool,
+    _temp_uploads_dir: str,
+) -> str:
+    """Stage input and enqueue a browser-owned job without waiting for inference.
+
+    Returns:
+        Submission confirmation or an explanation of the rejection.
+    """
+    transcription_cfg = _request_config(
+        model_name,
+        device,
+        batch_size,
+        timestamp_type,
+        language,
+        task,
+        dtype,
+        whisper_chunk_length,
+        stabilize,
+        demucs,
+        vad,
+        vad_threshold,
+        diarize,
+        num_speakers,
+        min_speakers,
+        max_speakers,
+        diarization_device,
+    )
+
+    def work(
+        staged_paths: list[str], output_dir: Path, tracker: JobProgress
+    ) -> tuple[object, ...]:
+        """Run the same handler as the legacy Gradio client endpoint.
+
+        Returns:
+            The completed result and download component updates.
+        """
+        return process_transcription_request(
+            audio_paths=staged_paths,
+            transcription_config=transcription_cfg,
+            file_handling_config=FileHandlingConfig(
+                save_transcriptions=save_transcriptions,
+                temp_uploads_dir=str(output_dir),
+            ),
+            progress_tracker=cast(Any, tracker),
+        )
+
+    return registry.start(
+        owner, audio_paths, preserve_outputs=save_transcriptions, work=work
+    )
+
+
+def _poll_browser_job(
+    registry: JobRegistry,
+    owner: str | None,
+    previous_version: str | None,
+) -> tuple[object, ...]:
+    """Recover the latest job UI, with no inference or submission side effects.
+
+    Returns:
+        Monitor outputs, button states, and a version for the next poll.
+    """
+    if not valid_owner(owner):
+        return (
+            "Browser storage is unavailable. Enable local storage to reconnect.",
+            *_build_transcription_start_status([])[1:],
+            gr.update(interactive=False),
+            gr.update(interactive=False),
+            "storage-unavailable",
+        )
+    job = registry.get(owner)
+    if job is None:
+        if previous_version is not None:
+            return (
+                "Previous job is no longer available.",
+                *_build_transcription_start_status([])[1:],
+                gr.update(interactive=True),
+                gr.update(interactive=False),
+                None,
+            )
+        return tuple(gr.skip() for _ in range(11))
+    if job.version == previous_version:
+        return tuple(gr.skip() for _ in range(11))
+
+    active = job.state in ("queued", "running")
+    if job.outputs is not None:
+        # Component update dicts may be transformed by Gradio post-processing.
+        outputs = deepcopy(job.outputs)
+    else:
+        status = f"{job.state.capitalize()}: {job.status}"
+        if job.progress is not None and active:
+            status = f"{status} ({job.progress:.0%})"
+        outputs = (status, *_build_transcription_start_status([])[1:])
+    if job.outputs is not None and not str(outputs[0]).startswith(
+        job.state.capitalize()
+    ):
+        outputs = (f"{job.state.capitalize()}: {outputs[0]}", *outputs[1:])
+
+    return (
+        *outputs,
+        gr.update(interactive=not active),
+        gr.update(interactive=active and not job.cancellation_requested),
+        job.version,
+    )
+
+
+def _cancel_browser_job(registry: JobRegistry, owner: str | None) -> str:
+    """Request cancellation of the caller's own browser job.
+
+    Returns:
+        Cancellation status message.
+    """
+    if registry.cancel(owner):
+        return "Cancellation requested. It may take until the next safe checkpoint."
+    return "No active transcription to cancel."
+
+
 def create_ui_components(
     *,
     default_model: str = DEFAULT_MODEL,
@@ -442,9 +656,13 @@ def create_ui_components(
     Returns:
         gr.Blocks: The configured Gradio Blocks interface instance.
     """
+    registry = create_job_registry(Path(DEFAULT_TRANSCRIPTS_DIR) / "webui-jobs")
     with gr.Blocks(
         title="Insanely Fast Whisper - Local WebUI",
     ) as demo:
+        browser_owner = gr.Textbox(visible=False)
+        last_job_version = gr.State(None)
+        job_timer = gr.Timer(1, active=True)
         gr.Markdown("# 🎙️ Insanely Fast Whisper - Local WebUI")
         gr.Markdown(
             "Transcribe or translate audio and video files using Whisper models "
@@ -493,6 +711,12 @@ def create_ui_components(
                 save_transcriptions, temp_uploads_dir = _create_file_handling_ui()
 
                 submit_btn = gr.Button("Transcribe", variant="primary")
+                cancel_btn = gr.Button("Cancel active job", interactive=False)
+                submission_notice = gr.Markdown(
+                    "You can refresh or reconnect in this browser to recover "
+                    "your latest transcription."
+                )
+                legacy_api_btn = gr.Button(visible=False)
 
             with gr.Column(scale=3, elem_classes=["ifw-monitor"]):
                 # Outputs
@@ -556,63 +780,89 @@ def create_ui_components(
                             scale=1,
                         )
 
-        # Event handling
-        submit_event = submit_btn.click(
+        transcription_inputs = [
+            audio_input,
+            model,
+            device,
+            batch_size,
+            timestamp_type,
+            language,
+            task,
+            dtype,
+            chunk_length,
+            stabilize_opt,
+            demucs_opt,
+            vad_opt,
+            vad_threshold_opt,
+            diarize_opt,
+            num_speakers_opt,
+            min_speakers_opt,
+            max_speakers_opt,
+            diarization_device_opt,
+            save_transcriptions,
+            temp_uploads_dir,
+        ]
+        transcription_outputs = [
+            status_output,
+            transcription_output,
+            json_output,
+            raw_result_state,
+            download_zip_btn,
+            download_txt_btn,
+            download_srt_btn,
+            download_json_btn,
+        ]
+        # The named public Gradio endpoint keeps its original input and streamed
+        # output contract for gradio_client users. Only the browser uses the
+        # persistent job workflow below.
+        legacy_submit_event = legacy_api_btn.click(
             fn=_build_transcription_start_status,
             inputs=[audio_input],
-            outputs=[
-                status_output,
-                transcription_output,
-                json_output,
-                raw_result_state,
-                download_zip_btn,
-                download_txt_btn,
-                download_srt_btn,
-                download_json_btn,
-            ],
+            outputs=transcription_outputs,
             queue=False,
             show_progress="hidden",
         )
-
-        submit_event.then(
+        legacy_submit_event.then(
             fn=_process_transcription_request_wrapper,
-            inputs=[
-                audio_input,
-                model,
-                device,
-                batch_size,
-                timestamp_type,
-                language,
-                task,
-                dtype,
-                chunk_length,
-                # Stabilization options (match wrapper order)
-                stabilize_opt,
-                demucs_opt,
-                vad_opt,
-                vad_threshold_opt,
-                # Diarization options (match wrapper order)
-                diarize_opt,
-                num_speakers_opt,
-                min_speakers_opt,
-                max_speakers_opt,
-                diarization_device_opt,
-                save_transcriptions,
-                temp_uploads_dir,
-            ],
-            outputs=[
-                status_output,
-                transcription_output,
-                json_output,
-                raw_result_state,
-                download_zip_btn,
-                download_txt_btn,
-                download_srt_btn,
-                download_json_btn,
-            ],
+            inputs=transcription_inputs,
+            outputs=transcription_outputs,
             api_name="transcribe_audio_v2",
             show_progress="minimal",
             show_progress_on=[transcription_output],
+        )
+
+        submit_btn.click(
+            fn=partial(_start_browser_transcription, registry),
+            inputs=[browser_owner, *transcription_inputs],
+            outputs=[submission_notice],
+            js=_BROWSER_OWNER_JS,
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
+        )
+        cancel_btn.click(
+            fn=partial(_cancel_browser_job, registry),
+            inputs=[browser_owner],
+            outputs=[submission_notice],
+            js=_BROWSER_OWNER_JS,
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
+        )
+        gr.on(
+            triggers=[demo.load, job_timer.tick],
+            fn=partial(_poll_browser_job, registry),
+            inputs=[browser_owner, last_job_version],
+            outputs=[
+                *transcription_outputs,
+                submit_btn,
+                cancel_btn,
+                last_job_version,
+            ],
+            js=_BROWSER_OWNER_JS,
+            queue=False,
+            show_progress="hidden",
+            api_visibility="private",
         )
 
     demo.css = """
