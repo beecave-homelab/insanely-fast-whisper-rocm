@@ -2,9 +2,9 @@
 
 A comprehensive Whisper-based speech recognition toolkit designed specifically to provide **AMD GPU (ROCm) support** for high-performance (video to) audio transcription and translation. This package extends the capabilities of the original [insanely-fast-whisper](https://github.com/Vaibhavs10/insanely-fast-whisper) by providing multiple interfaces and ROCm compatibility.
 
-[![Python](https://img.shields.io/badge/Python-3.10-blue)](https://www.python.org)
+[![Python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org)
 [![Version](https://img.shields.io/badge/Version-v2.3.0-informational)](#insanely-fast-whisper-rocm)
-[![ROCm Version](https://img.shields.io/badge/ROCm-v6.4%20%7C%20v7.0-informational)](https://repo.radeon.com/rocm/)
+[![ROCm Version](https://img.shields.io/badge/ROCm-v7.2.4-informational)](https://repo.radeon.com/rocm/)
 [![API](https://img.shields.io/badge/API-FastAPI-green)](#api-server)
 [![CLI](https://img.shields.io/badge/CLI-Click-yellow)](#cli-command-line-interface)
 [![WebUI](https://img.shields.io/badge/WebUI-Gradio-orange)](#webui-gradio-interface)
@@ -17,7 +17,7 @@ A comprehensive Whisper-based speech recognition toolkit designed specifically t
 - **⚡ CLI Tools**: Command-line interface for single-file processing
 - **📦 Model Management**: Automatic Hugging Face model downloading and caching
 - **🏗️ Docker Support**: Full containerization with development and production configurations (now using PDM for dependency management in Docker builds)
-- **🎯 ROCm Integration**: AMD GPU [(ROCm v6.4 & v7.0)](https://repo.radeon.com/rocm/) support for accelerated inference
+- **🎯 ROCm Integration**: AMD GPU [(ROCm v7.2.4 candidate)](https://repo.radeon.com/rocm/) support for accelerated inference
 
 ## Table of Contents
 
@@ -102,9 +102,15 @@ The recommended way to run the application is using Docker Compose:
    docker compose up --build -d
    ```
 
+### ROCm/Python migration candidate
+
+The candidate branch consolidates issues #74 and #88. The production and development Dockerfiles now use AMD's validated ROCm 7.2.4 / PyTorch 2.9.1 image on Ubuntu 24.04 and Python 3.12. This is a breaking runtime change: the Python 3.10, ROCm 6.4.1 and ROCm 7.0 installation paths are historical, available in [the previous release commit](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/tree/e0375380f9a04028a47b37847db32a415639d298) (not patched for the Python 3.10-blocked advisories). Do not use prior `requirements-rocm-v6-4-1.txt` or `requirements-rocm-v7-0.txt` with this branch. Their byte-for-byte reference snapshots are in [docs/historical-rocm](docs/historical-rocm/README.md) and Git history, not active resolver exports.
+
+If your existing environment overrides `ROCM_PYTORCH_BASE`, remove that override for the candidate or use the exact pinned image in `.env.example`. The Dockerfiles validate Python and framework versions and fail on mismatches. Do not update the active service or host drivers merely to run the acceptance tests. See [the isolated GPU test plan](docs/issue-74-rocm-7-2-4-investigation.md#combined-python-312-candidate-acceptance) before changing any deployment. The RX 6600 is not an officially supported target in the AMD Radeon ROCm 7.2 matrix; its previously successful override is experimental, not a compatibility guarantee.
+
 ### Alternative: Local Development with PDM
 
-For local development, PDM (Python Development Master) is used to manage dependencies and run scripts. Ensure you have Python 3.10+ installed.
+For local development, PDM (Python Development Master) is used to manage dependencies and run scripts. Use Python 3.12 and the matching ROCm 7.2.4 libraries.
 
 1. Clone the repository:
 
@@ -119,17 +125,16 @@ For local development, PDM (Python Development Master) is used to manage depende
    curl -sSL https://pdm-project.org/install-pdm.py | python3 -
    ```
 
-   Refer to the [official PDM documentation](https://pdm-project.org/latest/installation/) for other installation methods.
+   Use PDM 2.30.x or newer to read the version 4.6.0 lockfiles. Refer to the [official PDM documentation](https://pdm-project.org/latest/installation/) for other installation methods.
 
 3. Install project dependencies using PDM:
 
    ```bash
    # To install ROCm support
-   pdm install -G rocm-6-4-1
-   # or swap `rocm-6-4-1` for `rocm-7-0` if you want to use a different ROCm version
+   pdm install --prod -G rocm-7-2-4 -G diarization
 
    # To include development tools and ROCm support
-   pdm install -G dev -G rocm-6-4-1 -G bench
+   pdm install --prod -G dev -G rocm-7-2-4 -G diarization
    ```
 
 ### Model Download
@@ -374,18 +379,18 @@ For code reviewers or contributors who need to run tests without a GPU or heavy 
 1. **Install lightweight dependencies:**
 
    ```bash
-   pip install -r requirements-reviewer.txt
+   pip install -r requirements-reviewer.txt -c constraints-no-heavy.txt
    ```
 
-2. **Run the CPU-safe test suite:**
-
-   The following command runs tests that do not require `torch` or a GPU. It excludes tests for CUDA, the full ASR backend, and server integration tests.
+2. **Run the reviewer-safe checks:**
 
    ```bash
-   pytest -q -k "not (cuda or webui or api_integration or asr_backend_generation_config or asr_backend_timestamp or api)"
+   ruff check .
+   ruff format --check .
+   pytest -q tests/test_setup_config.py
    ```
 
-   This ensures that core logic, utilities, and the dummy pipeline can be validated quickly in any environment.
+   The rest of the test suite imports PyTorch during collection, so filtering with `pytest -k` does not make it safe in an environment without PyTorch. Use a normal ROCm development environment for the full suite.
 
 ## Development
 

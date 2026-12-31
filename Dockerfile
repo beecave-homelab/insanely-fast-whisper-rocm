@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 
-ARG ROCM_PYTORCH_BASE=rocm/pytorch:rocm7.0_ubuntu22.04_py3.10_pytorch_release_2.8.0
+ARG ROCM_PYTORCH_BASE=rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.9.1@sha256:7fe531fa185af260352fe7fbb3fa64ad749abe72adf0600a648c4692801b125a
 FROM ${ROCM_PYTORCH_BASE}
+
+# Keep the validated AMD Python/framework boundary in the candidate.
+RUN python -c 'import importlib.metadata as m, sys; expected = {"torch": "2.9.1+rocm7.2.4.lw.git39497456", "torchaudio": "2.9.0+rocm7.2.4.gite3c6ee2b", "torchvision": "0.24.0+rocm7.2.4.gitb919bd0c", "triton": "3.5.1+rocm7.2.4.gita272dfa8"}; actual = {name: m.version(name) for name in expected}; print(actual); assert sys.version_info[:2] == (3, 12) and actual == expected, "Unsupported Python/ROCm candidate base"'
 
 LABEL org.opencontainers.image.source https://github.com/beecave-homelab/insanely-fast-whisper-rocm
 
@@ -13,12 +16,12 @@ ENV PIP_NO_CACHE_DIR=off
 ENV TZ=Europe/Amsterdam
 ENV ROCM_PATH=/opt/rocm
 ENV HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION}
-# Skip MIOpen JIT kernel compilation — the slim image lacks rocrand headers
-# needed by MIOpenDropoutHIP.cpp.  Mode 2 = database-only (no JIT).
+# Retain the database-only MIOpen mode that worked in the prior experiment.
+# The Python 3.12 candidate still requires fresh GPU validation.
 ENV MIOPEN_FIND_MODE=2
 
-# Install specific packages using pip
-RUN apt-get update -y && apt-get upgrade -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+# Add only the audio system packages; keep the pinned AMD base/ROCm libraries intact.
+RUN apt-get update -y && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ffmpeg \
     libsndfile1 \
     && apt-get clean \
@@ -31,8 +34,9 @@ WORKDIR /app
 COPY requirements-container.txt /app/
 
 # Install the resolved runtime package set without dependency resolution. This
-# preserves the full ROCm PyTorch wheel and excludes development-only tooling.
-RUN pip install --no-cache-dir --no-deps -r /app/requirements-container.txt
+# preserves the matching ROCm PyTorch framework stack and excludes development-only tooling.
+RUN python -m pip install --no-cache-dir --no-deps -r /app/requirements-container.txt \
+    && python -c 'import importlib.metadata as m, sys; expected = {"torch": "2.9.1+rocm7.2.4.lw.git39497456", "torchaudio": "2.9.0+rocm7.2.4.gite3c6ee2b", "torchvision": "0.24.0+rocm7.2.4.gitb919bd0c", "triton": "3.5.1+rocm7.2.4.gita272dfa8"}; actual = {name: m.version(name) for name in expected}; print(actual); assert sys.version_info[:2] == (3, 12) and actual == expected, "Unsupported Python/ROCm candidate base"'
 
 # Copy the OpenAPI spec file
 COPY openapi.yaml /app/
@@ -47,7 +51,7 @@ COPY ./insanely_fast_whisper_rocm /app/insanely_fast_whisper_rocm/
 # Install the local package itself (no-deps: all dependencies are already
 # installed from the PDM-generated requirements file which excludes torchcodec
 # and other ROCm-incompatible packages).
-RUN pip install --no-cache-dir --no-deps .
+RUN python -m pip install --no-cache-dir --no-deps .
 
 # After `pip install .`, the package `insanely_fast_whisper_rocm` and its CLI/modules
 # should be available in the Python environment.

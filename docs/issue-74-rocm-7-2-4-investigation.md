@@ -1,6 +1,6 @@
 # Issue #74: ROCm 7.2.4 image investigation
 
-Status: **experimental; do not change the production image yet**. Measurements below
+Status: **experimental; do not change the production image yet**. The first sections are the original Python 3.10 experiment at [head c4fdf3f](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/tree/c4fdf3f5dbc69eb1c525730640a9d613e93cf931). Its filenames and commands are historical; the original experimental files and legacy exports are preserved byte-for-byte as non-installable [reference snapshots](historical-rocm/README.md). The combined Python 3.12 candidate and test plan are below. Measurements below
 were taken on 2026-09-29. The restricted development shell does not expose
 `/dev/kfd` or `/dev/dri`, but the Docker daemon does. Containers started with
 the Compose GPU device settings can use the host's AMD Radeon RX 6600.
@@ -211,3 +211,45 @@ Security updates to other pinned Python dependencies are tracked separately in
 [model-loading issue #80](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/issues/80),
 and [remaining-dependencies issue #81](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/issues/81).
 Rebase this experiment and regenerate its lock/export after those changes merge.
+
+## Combined Python 3.12 candidate acceptance
+
+The new candidate is a single PR for #74 and #88. The host driver investigation in #61 is a validation/troubleshooting concern, not an application fix. Do not mark the candidate production-ready until the tests below pass on the target machine. The existing release is not changed by building a PR checkout.
+
+### Compatibility and scope
+
+- AMD's [ROCm 7.2.4 validated container matrix](https://rocm.docs.amd.com/projects/install-on-linux/en/docs-7.2.4/install/3rd-party/pytorch-install.html#docker-image-support) lists Ubuntu 24.04, Python 3.12 and PyTorch 2.9.1 together. Docker Hub identifies the amd64 image as `rocm/pytorch:rocm7.2.4_ubuntu24.04_py3.12_pytorch_release_2.9.1@sha256:7fe531fa185af260352fe7fbb3fa64ad749abe72adf0600a648c4692801b125a`.
+- The [AMD wheel index](https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2.4/) publishes matching CP312 wheels for torch 2.9.1, torchaudio 2.9.0, torchvision 0.24.0 and Triton 3.5.1. The Python and package pins are checked inside the Dockerfiles before and after pip installation. No arbitrary CPU or CUDA wheels should be substituted.
+- The RX 6600 (`gfx1032`) is not listed in AMD's [Radeon ROCm 7.2 native Linux support matrix](https://rocm.docs.amd.com/projects/radeon-ryzen/en/docs-7.2/docs/compatibility/compatibilityrad/native_linux/native_linux_compatibility.html). The previously working `HSA_OVERRIDE_GFX_VERSION=10.3.0` was an experimental workaround on that host. The new image must be tested again; do not interpret an officially validated image as official support of that GPU.
+- Python 3.12 is the only supported Python version of this candidate. The earlier ROCm 6.4.1/7.0 exports and original experimental image are preserved as non-installable [reference snapshots](historical-rocm/README.md) and retained in Git history ([security-patched main e037538](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/tree/e0375380f9a04028a47b37847db32a415639d298) and [original #82 c4fdf3f](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/tree/c4fdf3f5dbc69eb1c525730640a9d613e93cf931)). Those historical stacks still have unresolved Python 3.10-blocked advisories; the old exports must not be used to build the Python 3.12 candidate. The production/dev defaults only change if this PR is merged after approval and hardware validation.
+- The baseline is the merged #87 security set. Its [RX 6600 validation](https://github.com/beecave-homelab/insanely-fast-whisper-rocm/pull/87#issuecomment-8238504717) passed isolated installation, container build, Spanish transcription, English translation and two-speaker diarization on a synthetic sample. The tester observed CUDA/HIP tensors/weights on GPU. `pip check` reported the known pyannote-audio 4.0.4 missing `torchcodec` metadata, but waveform preloading succeeded. These are baseline results, not evidence for the new candidate.
+
+### Isolated hardware run
+
+Use a separate checkout and unique image/container names. Test one combination at a time on the same host, model, input, and settings. Do not replace production containers, expose extra public ports, purge shared caches, install drivers, or change GRUB/kernel parameters. Check free disk before building; the previous experiment was >40 GB. The baseline image and caches may already exist.
+
+1. Record the candidate commit SHA, `uname -r`, GPU model and `rocminfo` architecture, `modinfo amdgpu` filename/version and `dkms status` if available. Record any previously configured override and MIOpen mode. Issue #61 is a host KFD/CWSR driver problem; its symptoms can still occur even if the Python migration succeeds. Inspect host logs for GPU hangs after testing; do not assume a hardware hang is an application exception or silently change the host.
+2. Build both `Dockerfile` and `Dockerfile.dev` with unique tags and the defaults from this branch. Confirm the pre/post framework checks, `python --version`, `python -m pip check`, and imports of torch, torchaudio, torchvision, transformers, gradio, pyannote, PyArrow, and `stable_whisper`. Any failed pin or unexpected missing requirement blocks this candidate. The known absent TorchCodec requirement must be separately recorded; only a successful waveform-based GPU diarization validates the intended fallback.
+3. Run the GPU smoke test in the isolated container using the same RX 6600 override if applicable, leaving the host unchanged. For example:
+
+   ```bash
+   docker build -f Dockerfile -t whisper-724-py312-test .
+   docker run --rm --pull=never --device=/dev/kfd --device=/dev/dri \
+     --group-add video -e HSA_OVERRIDE_GFX_VERSION=10.3.0 \
+     whisper-724-py312-test python -c \
+     'import torch; print(torch.__version__, torch.version.hip); assert torch.cuda.is_available(); x=torch.ones(8, device="cuda:0"); assert x.sum().item()==8; print(torch.cuda.get_device_name(0), x.device)'
+   ```
+
+   Omit the override on officially supported hardware unless its existing configuration requires one.
+4. Re-run the #87 synthetic multilingual speech fixture and the previous one-minute sample (or equivalent non-sensitive samples). Use identical model/cache conditions on the candidate and baseline. Exercise CLI transcription, translation, word timestamps, stabilization and two-speaker diarization, with `--device cuda:0` and `--diarization-device cuda`. Confirm nonempty output in JSON, SRT and TXT, speaker labels when expected, correct timestamp lengths and no CPU fallback. Record actual inference tensor/model device placement (as in #87), not just `torch.cuda.is_available()`.
+5. Start the candidate API and WebUI separately on unused loopback-only ports; test `/openapi.json`, both audio endpoints, upload/submit and exported outputs. Check stabilized `verbose_json` segments in the context of #77 and #84 (those are separate functional fixes). Do not merge unrelated PRs to manufacture a passing result. If the prior baseline shares a bug, document it as such instead of hiding it. Run the full repository test suite in the dev image with a disposable copy of the checkout and preserve logs, including a bounded-timeout result for any repeat of the old TestClient stall.
+6. Run repeated warm/cold model loading and several representative requests. Record startup time, request duration, peak VRAM, and kernel/GPU log status for both baseline and candidate. Exercise controlled OOM recovery only if this is an isolated GPU test host with no other workload at risk. Do not deliberately hang a shared GPU. If unsafe, mark OOM untested, not passed. After a controlled OOM, prove cleanup and another successful request; if a KFD/CWSR hang occurs, stop and capture kernel diagnostics per #61.
+7. Report PASS/FAIL per test, candidate SHA, exact Python/ROCm/PyTorch versions, image sizes, OSV/Dependabot residual findings, kernel state and any regressions compared with #87. The user decides whether to promote this candidate after that evidence.
+
+### Candidate verification before hardware testing
+
+- Both PDM lock content checks passed. All five active requirements exports were generated from those locks; all exported pins match their respective lock, and the CPU reviewer and runtime locks agree on every overlapping package. The archived legacy files are verified byte-for-byte against their Git blobs and are not active install manifests.
+- The four ROCm framework hashes are for the CP312 Linux AMD wheels. The complete 1,650,466,828-byte Torch wheel was hashed as `sha256:b066cd0822de22f4842929f82d6b0e9f66c92c18ad13ee0f27402c9e0b44c32d`, matching the generated lock. The candidate does not include NVIDIA or TorchCodec wheels. This validates package resolution and integrity, not the preinstalled contents of the actual Docker image.
+- On Python 3.12 with the regenerated CPU reviewer export, dependency consistency and Ruff checks passed. The application suite using a lightweight import-only Torch stub reported 271 passed, 4 skipped, and 1 environment-specific test deselected (the cloud runner could write the path that test expects to be unwritable); the CLI suite reported 104 passed, 1 skipped. These are CPU/mocked application tests only, not GPU inference. The new stereo-waveform test still requires real Torch.
+- The cloud runner has no Docker engine or AMD GPU device, so the exact image build, full real-framework test suite, API/CLI/WebUI inference, performance, VRAM and OOM acceptance remain open. The previous #82 results cannot be carried forward to this Python 3.12 head.
+- OSV batch query across deduplicated exact pins from the merged #87 active locks/exports found 7 affected versions (128 advisory IDs, including aliases) among 180 distinct pins. The candidate's active locks/exports report 2 affected versions (6 IDs) among 172 distinct pins, with no newly introduced advisory IDs. The residual findings are AMD Torch 2.9.1 (five advisory IDs; a matched newer AMD stack has not been validated) and Pillow 13.0.0 (`GHSA-rr9w-vmjp-9cg9`, no published patched version in the advisory). This is an active Python dependency audit, not a scan of the OS/base image or a claim that the historical snapshots are secure. Recheck advisories and the container/base image before promotion.

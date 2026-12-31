@@ -892,6 +892,22 @@ def test_preload_audio_as_waveform__uses_soundfile_without_torchcodec(
     assert result["waveform"].shape == (1, 16000)
 
 
+def test_preload_audio_as_waveform__downmixes_stereo_soundfile(
+    tmp_path: Path,
+) -> None:
+    """Downmix a stereo WAV to the same mono waveform as Torchaudio."""
+    audio_path = tmp_path / "stereo.wav"
+    samples = torch.tensor([[0.25, 0.75], [-0.5, 0.5]], dtype=torch.float32)
+    soundfile.write(audio_path, samples.numpy(), 16000, subtype="FLOAT")
+
+    with patch("torchaudio.load", side_effect=ImportError("TorchCodec required")):
+        result = _preload_audio_as_waveform(str(audio_path))
+
+    assert result["sample_rate"] == 16000
+    assert result["waveform"].shape == (1, 2)
+    torch.testing.assert_close(result["waveform"], torch.tensor([[0.5, 0.0]]))
+
+
 def test_preload_audio_as_waveform__uses_ffmpeg_decode_for_m4a(
     tmp_path: Path,
 ) -> None:

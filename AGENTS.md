@@ -511,11 +511,8 @@ Use these commands as the canonical quickstart for contributors and agents.
 ### Install
 
 ```bash
-# Core + ROCm 7.0 + benchmarks + dev tooling (recommended for active development)
-pdm install -G dev -G rocm-7-0 -G bench
-
-# Alternative ROCm stack
-pdm install -G dev -G rocm-6-4-1 -G bench
+# Core + ROCm 7.2.4 / Python 3.12 candidate + dev tooling
+pdm install --prod -G dev -G rocm-7-2-4 -G diarization
 ```
 
 ### Run / Dev
@@ -616,7 +613,7 @@ ______________________________________________________________________
 
 ### ⚠️ Ask first
 
-- Dependency changes across ROCm groups (`rocm-6-4-1`, `rocm-7-0`) or `requirements-*.txt` exports.
+- Dependency changes in the ROCm group (`rocm-7-2-4`) or `requirements-*.txt` exports.
 - API contract or CLI flag behavior changes.
 - Docker port, volume, or runtime privilege changes.
 - Any changes that increase GPU memory defaults or timeout thresholds significantly.
