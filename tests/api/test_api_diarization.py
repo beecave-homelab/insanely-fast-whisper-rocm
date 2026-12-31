@@ -291,7 +291,11 @@ def test_post_transcriptions__sets_stabilized_flag_on_success(
     """verbose_json includes stabilized: true when stabilization succeeds."""
     with patch(
         "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
-        return_value={"text": "Hello", "chunks": []},
+        return_value={
+            "text": "Hello",
+            "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}],
+            "stabilized": True,
+        },
     ):
         audio_file = io.BytesIO(DUMMY_WAV_HEADER)
         response = client.post(
@@ -305,6 +309,26 @@ def test_post_transcriptions__sets_stabilized_flag_on_success(
     assert response.status_code == 200
     body = response.json()
     assert body.get("stabilized") is True
+
+
+@pytest.mark.parametrize("endpoint", ["transcriptions", "translations"])
+def test_stabilized_flag_on_unchanged_result(
+    client: TestClient,
+    mock_orchestrator: pytest.MonkeyPatch,
+    endpoint: str,
+) -> None:
+    """Report stabilization failure when the wrapper returns its original result."""
+    with patch(
+        "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
+        side_effect=lambda result, **kwargs: result,
+    ):
+        response = client.post(
+            f"/v1/audio/{endpoint}",
+            files={"file": ("test.wav", io.BytesIO(DUMMY_WAV_HEADER), "audio/wav")},
+            data={"stabilize": "true", "response_format": "verbose_json"},
+        )
+    assert response.status_code == 200
+    assert response.json()["stabilized"] is False
 
 
 def test_stabilized_flag_on_failure(

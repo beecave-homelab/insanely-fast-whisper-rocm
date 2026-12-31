@@ -386,6 +386,21 @@ class TxtFormatter(BaseFormatter):
             if not isinstance(text, str):
                 logger.error("[TxtFormatter] 'text' field is not a string.")
                 return ""
+            if text.strip():
+                return text
+
+            # Defend against missing aggregate text without duplicating aliased
+            # segments/chunks. Prefer the refined segments when they contain text.
+            for key in ("segments", "chunks"):
+                fragments = [
+                    segment["text"]
+                    for segment in result.get(key) or []
+                    if isinstance(segment, dict)
+                    and isinstance(segment.get("text"), str)
+                    and segment["text"].strip()
+                ]
+                if fragments:
+                    return cls._join_fragments(fragments)
             return text
         except (TypeError, KeyError, AttributeError) as e:
             logger.exception(f"[TxtFormatter] Failed to format TXT: {e}")

@@ -77,40 +77,29 @@ def normalize_timestamp_format(data: dict[str, Any]) -> dict[str, Any]:
     Returns:
         Dictionary with normalized timestamp format.
     """
-    # Create a copy to avoid modifying the original
     result = data.copy()
-
-    # If segments already exist, return as-is
-    if "segments" in result:
+    if "segments" not in result and "chunks" not in result:
         return result
 
-    # Convert chunks to segments if present
-    if "chunks" in result:
-        chunks = result["chunks"]
-        segments = []
+    # ASR may expose identical tuple-style timestamps under both keys. Prefer
+    # usable segments, falling back to chunks only if none can be converted.
+    segments = []
+    for key in ("segments", "chunks"):
+        for record in result.get(key) or []:
+            if not isinstance(record, dict):
+                continue
+            try:
+                start, end = extract_timestamps(record)
+            except TimestampError:
+                continue
+            segment = {**record, "start": start, "end": end}
+            segment.pop("timestamp", None)
+            segments.append(segment)
+        if segments:
+            break
 
-        for chunk in chunks:
-            # Handle chunks with timestamp tuples
-            if "timestamp" in chunk and isinstance(chunk["timestamp"], (list, tuple)):
-                start, end = chunk["timestamp"]
-                if isinstance(start, (int, float)) and isinstance(end, (int, float)):
-                    # Create segment format
-                    segment = chunk.copy()
-                    segment["start"] = start
-                    segment["end"] = end
-                    segment.pop("timestamp", None)
-                    segments.append(segment)
-            # Handle chunks that already have start/end fields
-            elif "start" in chunk and "end" in chunk:
-                start = chunk["start"]
-                end = chunk["end"]
-                if isinstance(start, (int, float)) and isinstance(end, (int, float)):
-                    segments.append(chunk.copy())
-
-        result["segments"] = segments
-        # Remove chunks to avoid duplication
-        result.pop("chunks", None)
-
+    result["segments"] = segments
+    result.pop("chunks", None)
     return result
 
 

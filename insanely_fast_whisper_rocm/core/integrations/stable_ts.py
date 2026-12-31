@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
@@ -83,6 +84,72 @@ def _convert_to_stable(result: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
+def _has_text(result: dict[str, Any]) -> bool:
+    """Return whether the original transcription contains any spoken text."""
+    text = result.get("text")
+    if isinstance(text, str) and text.strip():
+        return True
+    return any(
+        isinstance(segment, dict)
+        and isinstance(segment.get("text"), str)
+        and segment["text"].strip()
+        for key in ("segments", "chunks")
+        for segment in result.get(key) or []
+    )
+
+
+def _merge_refined_result(
+    result: dict[str, Any], refined: dict[str, Any], path: str
+) -> dict[str, Any] | None:
+    """Merge a refinement only when stable-whisper returns usable output.
+
+    Returns:
+        The merged transcription, or None when refinement failed.
+    """
+    segments = refined.get("segments")
+    if (
+        not isinstance(segments, list)
+        or not segments
+        or not all(
+            isinstance(segment, dict)
+            and isinstance(segment.get("start"), (int, float))
+            and isinstance(segment.get("end"), (int, float))
+            and segment["end"] >= segment["start"]
+            for segment in segments
+        )
+    ):
+        logger.warning("stable-ts (%s) returned no usable timestamp segments", path)
+        return None
+
+    text = refined.get("text", result.get("text"))
+    if _has_text(result) and (not isinstance(text, str) or not text.strip()):
+        logger.warning("stable-ts (%s) returned empty transcription text", path)
+        return None
+
+    sample_count = min(10, len(segments))
+    avg_duration = (
+        sum(segment["end"] - segment["start"] for segment in segments[:sample_count])
+        / sample_count
+    )
+    logger.info(
+        "stable-ts (%s) output: %d segments, avg_dur=%.3fs",
+        path,
+        len(segments),
+        avg_duration,
+    )
+
+    merged = {
+        **result,
+        **refined,
+        "stabilized": True,
+        "segments_count": len(segments),
+        "stabilization_path": path,
+    }
+    # Stable segments are authoritative only after successful validation.
+    merged.pop("chunks", None)
+    return merged
+
+
 def stabilize_timestamps(
     result: dict[str, Any],
     *,
@@ -137,13 +204,19 @@ def stabilize_timestamps(
 
     # Prepare a stable-whisper–compatible dict
     converted = _convert_to_stable(result)
+    if not converted["segments"]:
+        logger.warning("No timestamp segments available; skipping stabilization")
+        if progress_cb:
+            progress_cb("stable-ts: no timestamp segments; skipping")
+        return result
 
     def inference_func(*_a: object, **_k: object) -> dict[str, Any]:
         """Return the precomputed converted dict regardless of inputs.
 
         This mirrors the previous lambda behavior used for transcribe_any.
         """
-        return converted
+        # stable-whisper can mutate its input, so each attempt gets its own copy.
+        return deepcopy(converted)
 
     # 1. Preferred paths: postprocess_* style APIs (avoid torchaudio.save)
     for func_name, func in (
@@ -157,7 +230,7 @@ def stabilize_timestamps(
                 progress_cb(f"stable-ts: {func_name} running")
             try:
                 refined = func(  # type: ignore[misc]
-                    converted,
+                    deepcopy(converted),
                     audio=str(audio_path),
                     demucs=demucs,
                     vad=vad,
@@ -165,43 +238,12 @@ def stabilize_timestamps(
                 )
             except TypeError:
                 # Some versions may not accept the same kwargs; retry with minimal args.
-                refined = func(converted, audio=str(audio_path))  # type: ignore[misc]
-            refined_dict = _to_dict(refined)
-            merged = {**result, **refined_dict, "stabilized": True}
-            if "segments" in merged:
-
-                def _segments_have_timestamps(seg_list: list[dict]) -> bool:
-                    """Check if any segment has valid start and end timestamps.
-
-                    Args:
-                        seg_list: List of segment dictionaries to check.
-
-                    Returns:
-                        True if any segment has both start and end timestamps.
-                    """
-                    return any(
-                        (s.get("start") is not None and s.get("end") is not None)
-                        for s in seg_list
-                    )
-
-                if _segments_have_timestamps(merged["segments"]):
-                    merged.pop("chunks", None)
-
-            # Debug: check output from stable-ts
-            output_segs = merged.get("segments", [])
-            if output_segs:
-                max_segments = min(10, len(output_segs))
-                avg_out_dur = (
-                    sum(s["end"] - s["start"] for s in output_segs[:10]) / max_segments
-                )
-                logger.info(
-                    "stable-ts output: %d segments, avg_dur=%.3fs",
-                    len(output_segs),
-                    avg_out_dur,
-                )
-
-            merged.setdefault("segments_count", len(refined_dict.get("segments", [])))
-            merged.setdefault("stabilization_path", func_name)
+                refined = func(deepcopy(converted), audio=str(audio_path))  # type: ignore[misc]
+            merged = _merge_refined_result(result, _to_dict(refined), func_name)
+            if merged is None:
+                if progress_cb:
+                    progress_cb(f"stable-ts: {func_name} returned unusable output")
+                continue
             if progress_cb:
                 progress_cb(f"stable-ts: refinement successful ({func_name})")
             return merged
@@ -225,46 +267,11 @@ def stabilize_timestamps(
             vad_threshold=vad_threshold,
             check_sorted=False,
         )
-        refined_dict = _to_dict(refined)
-        output_segs = refined_dict.get("segments", [])
-        if output_segs:
-            max_segments = min(10, len(output_segs))
-            avg_out_dur = (
-                sum(s.get("end", 0) - s.get("start", 0) for s in output_segs[:10])
-                / max_segments
-            )
-            logger.info(
-                "stable-ts (transcribe_any) output: %d segments, avg_dur=%.3fs",
-                len(output_segs),
-                avg_out_dur,
-            )
-        if progress_cb:
-            progress_cb("stable-ts: refinement successful")
-        merged = {**result, **refined_dict, "stabilized": True}
-
-        def _segments_have_timestamps(seg_list: list[dict]) -> bool:
-            """Check if any segment has valid start and end timestamps.
-
-            Args:
-                seg_list: List of segment dictionaries to check.
-
-            Returns:
-                True if any segment has both start and end timestamps.
-            """
-            return any(
-                (s.get("start") is not None and s.get("end") is not None)
-                for s in seg_list
-            )
-
-        if "segments" in merged and _segments_have_timestamps(merged["segments"]):
-            # Only discard original chunks if we actually obtained usable timestamps
-            merged.pop("chunks", None)
-        # Enrich with metadata before returning (lazy logging ready)
-        merged.setdefault("segments_count", len(refined_dict.get("segments", [])))
-        merged.setdefault("stabilization_path", "lambda")
-        if progress_cb:
-            progress_cb("stable-ts: merging results")
-        return merged
+        merged = _merge_refined_result(result, _to_dict(refined), "lambda")
+        if merged is not None:
+            if progress_cb:
+                progress_cb("stable-ts: refinement successful")
+            return merged
     except Exception as exc:  # pragma: no cover
         logger.error("stable-ts lambda inference path failed: %s", exc, exc_info=True)
         if progress_cb:
