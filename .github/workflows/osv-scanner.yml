@@ -26,21 +26,26 @@ permissions:
   security-events: write
   actions: read
 
+# Pinned to (the) v2.8.1 release of google/osv-scanner-action: this release adds
+# a "Check that the scan completed" gate to both reusable workflows, so a scanner
+# failure (e.g. an undefined CLI flag) fails the job instead of the reporter
+# uploading an empty SARIF and reporting "No issues found" as a green pass.
+# The v2.3.2 pin used before silently turned every broken scan into a green,
+# contentless check. osv-scanner v2 removed the old --skip-git flag, which made
+# v2.3.2's args fail with exit 127 on every run.
 jobs:
   scan-scheduled:
     if: ${{ github.event_name == 'push' || github.event_name == 'schedule' }}
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@17ad728b580c3ea9fb48db7c0e93df5ad9edf9b3
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
     with:
       scan-args: |-
         -r
-        --skip-git
         ./
 
   scan-pr:
     if: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
-    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@17ad728b580c3ea9fb48db7c0e93df5ad9edf9b3
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
     with:
       scan-args: |-
         -r
-        --skip-git
         ./
