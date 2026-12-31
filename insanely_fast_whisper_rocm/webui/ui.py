@@ -45,6 +45,7 @@ from insanely_fast_whisper_rocm.webui.jobs import (
     create_job_registry,
     valid_owner,
 )
+from insanely_fast_whisper_rocm.webui.speaker_review import create_speaker_review_ui
 
 # Configure logger
 logger = logging.getLogger("insanely_fast_whisper_rocm.webui.ui")
@@ -568,8 +569,10 @@ def _start_browser_transcription(
             file_handling_config=FileHandlingConfig(
                 save_transcriptions=save_transcriptions,
                 temp_uploads_dir=str(output_dir),
+                pipeline_cache_dir=DEFAULT_TRANSCRIPTS_DIR,
             ),
             progress_tracker=cast(Any, tracker),
+            on_failure=tracker.mark_failed,
         )
 
     return registry.start(
@@ -746,6 +749,8 @@ def create_ui_components(
                                 interactive=False,
                                 elem_classes=["ifw-json"],
                             )
+                        with gr.TabItem("Speakers"):
+                            create_speaker_review_ui()
 
                 raw_result_state = gr.State()
 

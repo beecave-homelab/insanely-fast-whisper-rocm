@@ -21,6 +21,7 @@ from insanely_fast_whisper_rocm.core.errors import (
     ModelLoadingOOMError,
     TranscriptionError,
 )
+from insanely_fast_whisper_rocm.core.pipeline import WhisperPipeline
 from insanely_fast_whisper_rocm.core.progress import ProgressCallback
 from insanely_fast_whisper_rocm.utils.constants import MIN_BATCH_SIZE
 
@@ -120,6 +121,7 @@ class TranscriptionOrchestrator:
         warning_callback: Callable[[str], None] | None = None,
         save_transcriptions: bool = True,
         output_dir: str = "transcripts",
+        pipeline_cache_dir: str | None = None,
     ) -> dict[str, Any]:
         """Run transcription with automatic retry and OOM recovery.
 
@@ -134,6 +136,9 @@ class TranscriptionOrchestrator:
                 (e.g., UI notifications).
             save_transcriptions: Whether to persist results to disk.
             output_dir: Directory for persisted results.
+            pipeline_cache_dir: Stable cache directory for callers with isolated
+                per-request output directories. When set, the cached backend is
+                reused but a new lightweight pipeline owns the export settings.
 
         Returns:
             The transcription result dictionary.
@@ -175,9 +180,25 @@ class TranscriptionOrchestrator:
 
                 with borrow_pipeline(
                     current_config,
-                    save_transcriptions=save_transcriptions,
-                    output_dir=output_dir,
-                ) as pipeline:
+                    save_transcriptions=(
+                        save_transcriptions if pipeline_cache_dir is None else False
+                    ),
+                    output_dir=(
+                        output_dir if pipeline_cache_dir is None else pipeline_cache_dir
+                    ),
+                ) as cached_pipeline:
+                    # Browser jobs have unique export directories. Borrow the
+                    # stable backend, but never mutate its cached pipeline or
+                    # let one job write into another job's directory.
+                    pipeline = (
+                        cached_pipeline
+                        if pipeline_cache_dir is None
+                        else WhisperPipeline(
+                            asr_backend=cached_pipeline.asr_backend,
+                            save_transcriptions=save_transcriptions,
+                            output_dir=output_dir,
+                        )
+                    )
                     result = pipeline.process(
                         audio_file_path=audio_path,
                         language=language,

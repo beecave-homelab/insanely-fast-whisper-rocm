@@ -535,6 +535,15 @@ The API endpoints have distinct parameters. Core model settings (`model`, `devic
   - `timestamp_type`: The granularity of the timestamps (`chunk` or `word`). Defaults to `chunk`.
   - `language`: The language of the audio. If omitted, the model will auto-detect the language.
 
+Both endpoints also accept these multipart form fields:
+
+- `diarize`: Enable speaker diarization (default `false`, unless overridden by `DIARIZE_DEFAULT`).
+- `num_speakers`: Exact speaker count; omit for automatic detection.
+- `min_speakers` / `max_speakers`: Optional lower/upper count bounds. Do not combine them with `num_speakers`.
+- `diarization_device`: `cpu`, `cuda` or `gpu` (alias for `cuda`). The built-in default is `cpu`; set `DIARIZATION_DEVICE` to override it.
+
+Set the server's `HF_TOKEN` after accepting the gated diarization model terms. A missing token or inaccessible model produces an actionable error. For labeled speaker segments, request `response_format=verbose_json`; plain `json` returns text only. See the [README diarization example](README.md#speaker-diarization-who-spoke-when).
+
 ### WebUI (Gradio Interface) Details
 
 The Gradio WebUI offers an interactive, browser-based experience—ideal for batch processing multiple audio/video files—and now **parity with the CLI for advanced audio-preprocessing features**:
@@ -542,6 +551,7 @@ The Gradio WebUI offers an interactive, browser-based experience—ideal for bat
 - **Word-level timestamp stabilization** (`--stabilize`, powered by stable-ts)
 - **Demucs noise reduction** (`--demucs`)
 - **Voice Activity Detection** (`--vad`, with adjustable `--vad-threshold`)
+- **Speaker diarization** (expand **Speaker Diarization** for the enable checkbox, speaker-count controls, and CPU/CUDA device selection).
 
 **Launch Options:**
 

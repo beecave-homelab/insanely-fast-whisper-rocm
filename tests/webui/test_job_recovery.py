@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import threading
 import time
+import wave
 from pathlib import Path
+from unittest.mock import Mock
 
 import gradio as gr
+import pytest
 
+from insanely_fast_whisper_rocm.core import backend_cache
 from insanely_fast_whisper_rocm.core.errors import TranscriptionCancelledError
+from insanely_fast_whisper_rocm.webui import handlers, ui
 from insanely_fast_whisper_rocm.webui.jobs import JobProgress, JobRegistry, JobSnapshot
 from insanely_fast_whisper_rocm.webui.ui import _poll_browser_job
 
@@ -178,7 +183,7 @@ def test_handler_returned_failure_remains_distinct(tmp_path: Path) -> None:
     source = tmp_path / "audio.wav"
     source.write_bytes(b"synthetic")
     failed_outputs = (
-        "Error processing audio.wav.",
+        "Could not transcribe audio.wav.",
         "Synthetic error.",
         "{}",
         None,
@@ -191,6 +196,7 @@ def test_handler_returned_failure_remains_distinct(tmp_path: Path) -> None:
     def work(
         staged: list[str], output_dir: Path, tracker: JobProgress
     ) -> tuple[object, ...]:
+        tracker.mark_failed()
         return failed_outputs
 
     registry.start(OWNER_A, [str(source)], preserve_outputs=False, work=work)
@@ -253,3 +259,135 @@ def test_replacement__keeps_files_during_bounded_cleanup_grace(tmp_path: Path) -
         OWNER_A, [str(source)], preserve_outputs=False, work=work
     )
     _wait_for(registry, OWNER_A, "completed")
+
+
+def test_sequential_browser_jobs_reuse_backend_and_isolate_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Use the real job handler, cache, pipeline and exports with only ASR mocked."""
+    exports = tmp_path / "exports"
+    registry = JobRegistry(exports / "webui-jobs")
+    monkeypatch.setattr(ui, "DEFAULT_TRANSCRIPTS_DIR", str(exports))
+    monkeypatch.setattr(backend_cache, "_EAGER_RELEASE", False)
+    monkeypatch.setattr(backend_cache, "_RELEASE_TIMEOUT", None)
+    backend_cache.clear_cache(force_close=True)
+    source = tmp_path / "same-name.wav"
+    with wave.open(str(source), "wb") as file:
+        file.setnchannels(1)
+        file.setsampwidth(2)
+        file.setframerate(16000)
+        file.writeframes(b"\x00\x00" * 16000)
+
+    backends: list[Mock] = []
+    calls: list[int] = []
+
+    def synthetic_backend(*, config: object) -> Mock:
+        backend = Mock(config=config)
+        backend.process_audio.side_effect = lambda **_kwargs: synthetic_result()
+        backends.append(backend)
+        return backend
+
+    def synthetic_result() -> dict[str, object]:
+        calls.append(len(calls) + 1)
+        text = f"Synthetic transcript {calls[-1]}."
+        return {"text": text, "chunks": [{"text": text, "timestamp": [0.0, 1.0]}]}
+
+    monkeypatch.setattr(backend_cache, "HuggingFaceBackend", synthetic_backend)
+    try:
+        # The same model and same input basename are intentionally reused.
+        # Toggling save must also leave the backend cache key unchanged.
+        results = []
+        for save in (True, True, False):
+            assert "accepted" in ui._start_browser_transcription(
+                registry=registry,
+                owner=OWNER_A,
+                audio_paths=[str(source)],
+                model_name="openai/whisper-tiny",
+                device="cpu",
+                batch_size=1,
+                timestamp_type="chunk",
+                language="en",
+                task="transcribe",
+                dtype="float32",
+                whisper_chunk_length=30,
+                stabilize=False,
+                demucs=False,
+                vad=False,
+                vad_threshold=0.35,
+                diarize=False,
+                num_speakers=0,
+                min_speakers=0,
+                max_speakers=0,
+                diarization_device="cpu",
+                save_transcriptions=save,
+                _temp_uploads_dir=str(tmp_path / "ignored-browser-path"),
+            )
+            job = _wait_for(registry, OWNER_A, "completed")
+            assert job.outputs is not None
+            expected = f"Synthetic transcript {len(results) + 1}."
+            assert job.outputs[1] == expected
+            output_dir = registry.output_root / job.job_id
+            for update in job.outputs[4:]:
+                path = Path(update["value"])
+                assert path.parent == output_dir
+                assert path.is_file()
+            # Persisted raw JSON from the pipeline must obey the save setting,
+            # while the temporary JSON download exists even when save is off.
+            saved = [
+                p
+                for p in output_dir.glob("*.json")
+                if not p.name.startswith("temp_dl_")
+            ]
+            assert bool(saved) is save
+            if save:
+                assert expected in saved[0].read_text()
+            results.append((job.job_id, Path(job.outputs[5]["value"]), expected))
+
+        assert len({job_id for job_id, _, _ in results}) == 3
+        assert len(backends) == 1
+        assert calls == [1, 2, 3]
+        assert backends[0].process_audio.call_count == 3
+        assert not list(exports.glob("*.json"))
+        assert not (tmp_path / "ignored-browser-path").exists()
+        for _, txt, expected in results:
+            assert txt.read_text() == expected
+    finally:
+        backend_cache.clear_cache(force_close=True)
+
+
+@pytest.mark.parametrize("file_count", [1, 2])
+def test_browser_handler_marks_terminal_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, file_count: int
+) -> None:
+    """The real handler flags single-file and all-files-failed outcomes."""
+    source = tmp_path / "audio.wav"
+    source.write_bytes(b"synthetic upload")
+    registry = JobRegistry(tmp_path / "exports")
+    monkeypatch.setattr(
+        handlers, "transcribe", Mock(side_effect=TranscriptionCancelledError("Stop"))
+    )
+
+    def work(
+        staged: list[str], output_dir: Path, tracker: JobProgress
+    ) -> tuple[object, ...]:
+        return handlers.process_transcription_request(
+            staged,
+            handlers.TranscriptionConfig(),
+            handlers.FileHandlingConfig(temp_uploads_dir=str(output_dir)),
+            tracker,
+            on_failure=tracker.mark_failed,
+        )
+
+    # Cancel remains a distinct terminal state.
+    registry.start(
+        OWNER_A, [str(source)] * file_count, preserve_outputs=False, work=work
+    )
+    _wait_for(registry, OWNER_A, "cancelled")
+    monkeypatch.setattr(
+        handlers, "transcribe", Mock(side_effect=ValueError("Invalid input"))
+    )
+    registry.start(
+        OWNER_A, [str(source)] * file_count, preserve_outputs=False, work=work
+    )
+    failed = _wait_for(registry, OWNER_A, "failed")
+    assert failed.outputs is not None

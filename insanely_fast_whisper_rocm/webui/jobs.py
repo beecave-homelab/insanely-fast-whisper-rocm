@@ -106,11 +106,21 @@ class JobProgress:
         """
         self._cancellation = cancellation
         self._report = report
+        self._failed = False
 
     @property
     def cancelled(self) -> bool:
         """Whether the browser explicitly requested cancellation."""
         return self._cancellation.is_set()
+
+    @property
+    def failed(self) -> bool:
+        """Whether the request completed without any successful file."""
+        return self._failed
+
+    def mark_failed(self) -> None:
+        """Record a failure independently of user-facing status wording."""
+        self._failed = True
 
     def __call__(
         self, progress_value: float | None = None, *, desc: str | None = None
@@ -277,16 +287,12 @@ class JobRegistry:
                     job.revision += 1
                 tracker = JobProgress(job.cancellation, partial(self._report, job))
                 outputs = work(staged_paths, job.output_dir, tracker)
-                # The existing handler returns an error tuple rather than raising
-                # on single-file and all-files-failed outcomes.
+                # The handler marks terminal failures through the progress
+                # tracker; status messages remain presentation-only.
                 status = str(outputs[0])
-                failed = status.startswith((
-                    "Error processing ",
-                    "Unexpected error while processing ",
-                    "All ",
-                    "No files processed.",
-                ))
-                self._finish(job, "failed" if failed else "completed", status, outputs)
+                self._finish(
+                    job, "failed" if tracker.failed else "completed", status, outputs
+                )
         except TranscriptionCancelledError:
             self._finish(job, "cancelled", "Transcription cancelled.")
         except Exception:
