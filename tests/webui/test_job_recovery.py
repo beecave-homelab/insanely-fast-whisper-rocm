@@ -125,6 +125,11 @@ def test_expiry_only_removes_unsaved_exports(tmp_path: Path) -> None:
     now[0] = 11
     assert registry.get(OWNER_A) is None
     assert registry.get(OWNER_B) is None
+    # The state is gone, but a prior poll can still finish copying its file.
+    assert unsaved_path.exists()
+    assert saved_path.exists()
+    now[0] = 72
+    registry.get(OWNER_A)
     assert not unsaved_path.exists()
     assert saved_path.exists()
     assert (
@@ -210,3 +215,41 @@ def test_missing_storage_refuses_job(tmp_path: Path) -> None:
         assert registry.get(owner) is None
         assert not registry.cancel(owner)
     assert _poll_browser_job(registry, None, None)[8]["interactive"] is False
+
+
+def test_replacement__keeps_files_during_bounded_cleanup_grace(tmp_path: Path) -> None:
+    """An old poll can finish, but rapid replacements cannot grow cleanup without bound."""
+    now = [0.0]
+    registry = JobRegistry(
+        tmp_path / "exports",
+        max_active=1,
+        max_retained=1,
+        retention_seconds=120,
+        clock=lambda: now[0],
+    )
+    source = tmp_path / "audio.wav"
+    source.write_bytes(b"synthetic")
+
+    def work(
+        staged: list[str], output_dir: Path, tracker: JobProgress
+    ) -> tuple[object, ...]:
+        return _make_result(output_dir)
+
+    registry.start(OWNER_A, [str(source)], preserve_outputs=False, work=work)
+    old = _wait_for(registry, OWNER_A, "completed")
+    assert old.outputs is not None
+    old_file = Path(old.outputs[5]["value"])
+    registry.start(OWNER_A, [str(source)], preserve_outputs=False, work=work)
+    current = _wait_for(registry, OWNER_A, "completed")
+    assert current.job_id != old.job_id
+    assert old_file.exists()  # A poll that held old can finish copying it.
+    assert "awaiting cleanup" in registry.start(
+        OWNER_A, [str(source)], preserve_outputs=False, work=work
+    )
+    now[0] = 61
+    assert registry.get(OWNER_A).job_id == current.job_id
+    assert not old_file.exists()
+    assert "accepted" in registry.start(
+        OWNER_A, [str(source)], preserve_outputs=False, work=work
+    )
+    _wait_for(registry, OWNER_A, "completed")

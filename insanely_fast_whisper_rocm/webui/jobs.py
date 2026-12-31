@@ -23,6 +23,8 @@ logger = logging.getLogger(__name__)
 # Both the existing Gradio API and the browser worker use the same GPU slot.
 TRANSCRIPTION_SLOT = threading.Lock()
 _ACTIVE = ("queued", "running")
+# Grace for Gradio post-processing an already-returned terminal snapshot.
+_CLEANUP_GRACE_SECONDS = 60
 _OWNER = re.compile(r"[0-9a-f]{64}")
 JobState = Literal["queued", "running", "completed", "failed", "cancelled"]
 JobOutputs = tuple[object, ...]
@@ -154,16 +156,38 @@ class JobRegistry:
         self._clock = clock
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
+        self._pending_cleanup: list[tuple[float, Path]] = []
         self._queue: Queue[Callable[[], None]] = Queue()
         self._worker: threading.Thread | None = None
 
     def _discard(self, owner: str) -> None:
         job = self._jobs.pop(owner)
         if not job.preserve_outputs:
-            shutil.rmtree(job.output_dir, ignore_errors=True)
+            # The last poll can already be copying files into Gradio's cache.
+            # Remove UI ownership immediately, but allow that copy to finish.
+            self._pending_cleanup.append((
+                self._clock() + _CLEANUP_GRACE_SECONDS,
+                job.output_dir,
+            ))
 
     def _prune(self) -> None:
         now = self._clock()
+        pending = []
+        for due_at, directory in self._pending_cleanup:
+            if due_at > now:
+                pending.append((due_at, directory))
+                continue
+            try:
+                shutil.rmtree(directory)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                # Keep failed cleanup in the capacity budget and retry.
+                logger.warning(
+                    "Failed to remove a temporary job directory", exc_info=True
+                )
+                pending.append((now + _CLEANUP_GRACE_SECONDS, directory))
+        self._pending_cleanup = pending
         terminal = sorted(
             (
                 (job.terminal_at, owner)
@@ -315,6 +339,12 @@ class JobRegistry:
                 return "A transcription is already active. Reattached to that job."
             if sum(j.state in _ACTIVE for j in self._jobs.values()) >= self.max_active:
                 return "The transcription queue is full. Try again later."
+            # Retired unsaved exports count toward the same bounded capacity
+            # while the post-processing grace or cleanup retry is pending.
+            if len(self._jobs) + len(self._pending_cleanup) >= (
+                self.max_active + self.max_retained
+            ):
+                return "Result storage is awaiting cleanup. Try again shortly."
             if previous:
                 self._discard(owner)
             job_id = secrets.token_hex(24)

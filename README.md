@@ -296,10 +296,14 @@ in that browser); configure `WHISPER_WEBUI_JOB_RETENTION_SECONDS` to change this
 The registry also bounds retained results to the most recent 32 completed jobs.
 Browser job exports are isolated in per-job subdirectories of
 `WHISPER_TRANSCRIPTS_DIR/webui-jobs`; when saving is off, temporary exports in
-those directories are removed on expiry or replacement while the server is
-running. A server crash can leave exports on disk. Existing browser
-download links are not an authentication mechanism; keep this local service
-behind your normal access controls.
+those directories are removed after expiry or replacement, with a short grace
+period for downloads already being prepared. The job count limit includes
+temporary directories waiting for cleanup; it is not a byte-size quota. Saved
+exports are outside this temporary-job limit. A server crash can leave exports
+on disk. Gradio also copies downloadable files to its own cache; this registry's
+retention does not remove those copies or revoke previously issued file URLs.
+Existing browser download links are not an authentication mechanism; keep this
+local service behind your normal access controls.
 
 The existing `/transcribe_audio_v2` Gradio client endpoint remains synchronous/
 streamed and does not participate in browser reconnection.

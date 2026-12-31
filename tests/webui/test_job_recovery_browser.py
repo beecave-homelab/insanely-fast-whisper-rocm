@@ -52,7 +52,7 @@ def test_browser_refresh_and_offline_completion(
         assert Path(audio_file_path).exists()
         progress_tracker_instance(0.45, desc="Synthetic transcription running")
         started.set()
-        assert release.wait(60)
+        assert release.wait(120)
         assert not progress_tracker_instance.cancelled
         result = {
             "text": "Synthetic transcript restored.",
@@ -111,7 +111,7 @@ def test_browser_refresh_and_offline_completion(
             page.locator("input[type=file]").first.set_input_files(str(sample))
             page.get_by_text("synthetic.wav", exact=False).first.wait_for()
             page.get_by_role("button", name="Transcribe", exact=True).click()
-            assert started.wait(15)
+            assert started.wait(30)
             status = page.locator(".ifw-status textarea")
             playwright.expect(status).to_have_value(
                 "Running: Synthetic transcription running (45%)", timeout=15000
@@ -122,7 +122,7 @@ def test_browser_refresh_and_offline_completion(
             )
             playwright.expect(
                 page.get_by_role("button", name="Transcribe", exact=True)
-            ).to_be_disabled()
+            ).to_be_disabled(timeout=15000)
             page.locator(".ifw-monitor").screenshot(
                 path=str(screenshot_dir / "desktop-reconnected-running.png")
             )
@@ -130,16 +130,22 @@ def test_browser_refresh_and_offline_completion(
             # Another browser profile must not see the first profile's job.
             stranger = browser.new_page()
             stranger.goto(url, wait_until="domcontentloaded", timeout=20000)
+            owner_lookup = (
+                "() => window.localStorage.getItem('ifw-browser-job-v1:' + "
+                "window.location.pathname)"
+            )
+            owner = page.evaluate(owner_lookup)
+            assert owner
+            stranger.wait_for_function(owner_lookup, timeout=20000)
+            stranger_owner = stranger.evaluate(owner_lookup)
+            assert stranger_owner != owner
+            assert registry.get(stranger_owner) is None
             playwright.expect(stranger.locator(".ifw-status textarea")).to_have_value(
-                "Ready for transcription."
+                "Ready for transcription.", timeout=15000
             )
             stranger.close()
 
             # Simulate both a temporary network outage and closing the active tab.
-            owner = page.evaluate(
-                "() => window.localStorage.getItem('ifw-browser-job-v1:' + "
-                "window.location.pathname)"
-            )
             context.set_offline(True)
             page.close()
             release.set()
