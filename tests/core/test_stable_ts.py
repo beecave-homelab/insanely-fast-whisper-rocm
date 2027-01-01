@@ -308,6 +308,84 @@ def test_stabilize__rejects_corrupt_or_lossy_refinement(
     assert not result.get("stabilized")
 
 
+@pytest.mark.parametrize("path", ["postprocess", "lambda"])
+@pytest.mark.parametrize("collapsed", ["single", "minority", "nested_words"])
+def test_stabilize__rejects_any_zero_duration_interval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path: str,
+    collapsed: str,
+) -> None:
+    """Reject collapsed intervals even when they are unique and not the majority."""
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    count = 1 if collapsed == "single" else 33
+    segments = [
+        {"text": f" word{idx}", "start": float(idx), "end": idx + 0.5}
+        for idx in range(count)
+    ]
+    text = "".join(segment["text"] for segment in segments)
+    source = {"text": text, "segments": segments, "original_file": str(audio)}
+    snapshot = deepcopy(source)
+    refined = deepcopy(source)
+    if collapsed == "nested_words":
+        refined["segments"][4]["words"] = [{"word": " word4", "start": 4.0, "end": 4.0}]
+    else:
+        for index in range(1 if collapsed == "single" else 5):
+            refined["segments"][index]["end"] = refined["segments"][index]["start"]
+
+    postprocess = MagicMock(return_value=refined)
+    fallback = MagicMock(return_value=refined)
+    monkeypatch.setattr(st, "stable_whisper", SimpleNamespace(transcribe_any=fallback))
+    monkeypatch.setattr(
+        st, "_postprocess", postprocess if path == "postprocess" else None
+    )
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    messages: list[str] = []
+    result = st.stabilize_timestamps(source, progress_cb=messages.append)
+
+    assert result == snapshot
+    assert source == snapshot
+    assert not result.get("stabilized")
+    assert not any("successful" in message for message in messages)
+    if path == "postprocess":
+        postprocess.assert_called_once()
+    fallback.assert_called_once()
+
+
+def test_stabilize__accepts_positive_nested_word_timings(
+    monkeypatch: pytest.MonkeyPatch, sample_result: dict[str, Any]
+) -> None:
+    """Keep legitimate word-level output with positive finite intervals."""
+    refined = {
+        "text": "hello world",
+        "segments": [
+            {
+                "text": "hello world",
+                "start": 0.0,
+                "end": 2.5,
+                "words": [
+                    {"word": "hello", "start": 0.0, "end": 0.9},
+                    {"word": " world", "start": 1.1, "end": 2.5},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        st,
+        "stable_whisper",
+        SimpleNamespace(transcribe_any=MagicMock(return_value=refined)),
+    )
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    result = st.stabilize_timestamps(sample_result)
+
+    assert result["stabilized"] is True
+    assert result["segments"] == refined["segments"]
+
+
 def test_stabilize__accepts_formatting_only_refinement(
     monkeypatch: pytest.MonkeyPatch, sample_result: dict[str, Any]
 ) -> None:

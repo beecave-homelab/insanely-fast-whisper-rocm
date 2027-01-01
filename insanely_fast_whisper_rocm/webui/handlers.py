@@ -656,18 +656,23 @@ def transcribe(
 
             _ensure_not_cancelled()
 
-            if _is_stabilization_corrupt(stabilized_result.get("segments", [])):
-                logger.warning(
-                    "Stabilization produced corrupted timestamps. Falling back "
-                    + "to original transcription."
-                )
-                result = original_result
-            else:
+            if stabilized_result.get(
+                "stabilized"
+            ) is True and not _is_stabilization_corrupt(
+                stabilized_result.get("segments", [])
+            ):
                 result = stabilized_result
+                status = "Stabilization complete"
+            else:
+                logger.warning(
+                    "Stabilization not applied; original transcription kept."
+                )
+                result = {**original_result, "stabilized": False}
+                status = "Stabilization not applied; original transcription kept"
             if progress_tracker_instance is not None:
                 progress_tracker_instance(
                     None,
-                    desc=(f"Stabilization complete for {original_file_name_for_desc}"),
+                    desc=f"{status} for {original_file_name_for_desc}",
                 )
 
             _ensure_not_cancelled()

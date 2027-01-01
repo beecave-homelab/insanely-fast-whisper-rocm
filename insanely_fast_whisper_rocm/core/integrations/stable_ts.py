@@ -151,6 +151,35 @@ def _has_unusable_spoken_timestamp(result: dict[str, Any]) -> bool:
     return False
 
 
+def _has_positive_duration(interval: object) -> bool:
+    """Check that a refined timestamp interval is finite and non-collapsed.
+
+    Returns:
+        True only for a valid interval of strictly positive duration.
+    """
+    return (
+        isinstance(interval, dict)
+        and isinstance(interval.get("start"), (int, float))
+        and isinstance(interval.get("end"), (int, float))
+        and math.isfinite(interval["start"])
+        and math.isfinite(interval["end"])
+        and 0 <= interval["start"] < interval["end"]
+    )
+
+
+def _has_valid_word_intervals(words: object) -> bool:
+    """Validate optional word-level intervals without requiring word timestamps.
+
+    Returns:
+        True if words are absent or all their intervals are valid.
+    """
+    if words is None:
+        return True
+    return isinstance(words, list) and all(
+        _has_positive_duration(word) for word in words
+    )
+
+
 def _merge_refined_result(
     result: dict[str, Any], refined: dict[str, Any], path: str
 ) -> dict[str, Any] | None:
@@ -163,17 +192,18 @@ def _merge_refined_result(
     if (
         not isinstance(segments, list)
         or not segments
-        or not all(
-            isinstance(segment, dict)
-            and isinstance(segment.get("start"), (int, float))
-            and isinstance(segment.get("end"), (int, float))
-            and math.isfinite(segment["start"])
-            and math.isfinite(segment["end"])
-            and segment["end"] >= segment["start"]
-            for segment in segments
-        )
+        or not all(_has_positive_duration(segment) for segment in segments)
     ):
-        logger.warning("stable-ts (%s) returned no usable timestamp segments", path)
+        logger.warning(
+            "stable-ts (%s) returned missing, invalid or collapsed segments", path
+        )
+        return None
+    if not _has_valid_word_intervals(refined.get("words")) or not all(
+        _has_valid_word_intervals(segment.get("words")) for segment in segments
+    ):
+        logger.warning(
+            "stable-ts (%s) returned invalid or collapsed word timestamps", path
+        )
         return None
 
     timestamps = [(segment["start"], segment["end"]) for segment in segments]
