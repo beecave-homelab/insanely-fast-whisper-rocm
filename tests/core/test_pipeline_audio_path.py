@@ -8,12 +8,14 @@ This test suite verifies that the pipeline correctly stores:
 from __future__ import annotations
 
 import pathlib
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
 
 from insanely_fast_whisper_rocm.core.asr_backend import ASRBackend
+from insanely_fast_whisper_rocm.core.integrations import stable_ts
 from insanely_fast_whisper_rocm.core.pipeline import WhisperPipeline
 
 
@@ -136,10 +138,10 @@ def test_postprocess_uses_original_filename_when_provided(
     tmp_path: pathlib.Path,
     audio_fixture_path: pathlib.Path,
 ) -> None:
-    """Ensure original_filename parameter takes precedence.
+    """Ensure original_filename takes precedence for the display name only.
 
     When original_filename is provided (e.g., for uploaded files),
-    it should be used instead of the audio_file_path.
+    the actual audio_file_path remains the post-processing source.
 
     IMPORTANT: original_filename should only be used for uploaded files
     where we want to preserve the original upload name. For CLI usage
@@ -178,60 +180,64 @@ def test_postprocess_uses_original_filename_when_provided(
     assert result.get("original_file") == original_filename
 
 
-def test_postprocess_should_not_use_filename_only(
+@pytest.mark.parametrize(
+    "scenario", ["missing_display", "existing_display", "missing_actual", "legacy"]
+)
+def test_stabilization_uses_actual_audio_path(
     tmp_path: pathlib.Path,
-    audio_fixture_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
 ) -> None:
-    """Ensure passing just filename (without path) is avoided.
-
-    This test verifies that we don't pass just the filename as
-    original_filename, which would break stabilization.
-
-    Args:
-        tmp_path: Pytest fixture for temporary directory.
-        audio_fixture_path: Path to the test audio fixture.
-    """
-    # Create a test audio file in a subdirectory
+    """Refine the audio passed to the public pipeline, never a display-name match."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(stable_ts.constants, "SKIP_FS_CHECKS", False)
     audio_dir = tmp_path / "uploads"
     audio_dir.mkdir()
     audio_file = audio_dir / "test_audio.wav"
-    audio_file.write_bytes(audio_fixture_path.read_bytes())
+    audio_file.write_bytes(b"actual audio")
+    display_file = tmp_path / audio_file.name
+    if scenario in ("existing_display", "missing_actual"):
+        display_file.write_bytes(b"different audio with same name")
 
-    mock_backend = MagicMock(spec=ASRBackend)
     pipeline = WhisperPipeline(
-        asr_backend=mock_backend,
+        asr_backend=MagicMock(spec=ASRBackend),
         storage_backend=None,
         save_transcriptions=False,
     )
-
-    asr_output: dict[str, Any] = {
-        "text": "Test transcription",
-        "chunks": [],
-        "runtime_seconds": 1.0,
-    }
-
-    # BAD: Passing just the filename (this is what facade.py was doing)
-    result_bad = pipeline._postprocess_output(
-        asr_output=asr_output,
-        audio_file_path=audio_file,
+    raw = {"text": "Test", "chunks": [{"text": "Test", "timestamp": [0.0, 1.0]}]}
+    monkeypatch.setattr(pipeline, "_execute_asr", MagicMock(return_value=raw))
+    result = pipeline.process(
+        audio_file_path=str(audio_file),
+        language="en",
         task="transcribe",
-        original_filename=audio_file.name,  # Just "test_audio.wav"
+        timestamp_type="word",
+        original_filename=audio_file.name,
     )
+    assert result["original_file"] == audio_file.name
+    assert result["audio_file_path"] == str(audio_file.resolve())
+    if scenario == "missing_actual":
+        audio_file.unlink()
+    elif scenario == "legacy":
+        result.pop("audio_file_path")
+        result["original_file"] = str(audio_file)
 
-    # This would break stabilization because it's not an absolute path
-    original_file_bad = result_bad.get("original_file")
-    assert original_file_bad == "test_audio.wav"  # Just the filename
-    assert not pathlib.Path(original_file_bad).is_absolute()
-
-    # GOOD: Not passing original_filename (let pipeline use absolute path)
-    result_good = pipeline._postprocess_output(
-        asr_output=asr_output,
-        audio_file_path=audio_file,
-        task="transcribe",
-        original_filename=None,  # Don't override
+    refined = {"text": "Test", "segments": [{"text": "Test", "start": 0.1, "end": 1.0}]}
+    refine = MagicMock(return_value=refined)
+    monkeypatch.setattr(
+        stable_ts, "stable_whisper", SimpleNamespace(transcribe_any=refine)
     )
+    monkeypatch.setattr(stable_ts, "_postprocess", None)
+    monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
 
-    # This works correctly for stabilization
-    original_file_good = result_good.get("original_file")
-    assert pathlib.Path(original_file_good).is_absolute()
-    assert pathlib.Path(original_file_good).exists()
+    stabilized = stable_ts.stabilize_timestamps(result, demucs=True, vad=True)
+    if scenario == "missing_actual":
+        refine.assert_not_called()
+        assert stabilized == result
+        assert not stabilized.get("stabilized")
+    else:
+        refine.assert_called_once()
+        assert refine.call_args.kwargs["audio"] == str(audio_file.resolve())
+        assert refine.call_args.kwargs["denoiser"] == "demucs"
+        assert refine.call_args.kwargs["vad"] is True
+        assert stabilized["stabilized"] is True
+        assert stabilized["text"] == result["text"]

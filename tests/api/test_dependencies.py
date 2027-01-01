@@ -2,31 +2,22 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
-@pytest.fixture(scope="session", autouse=True)
-def mock_heavy_imports() -> Generator[None, None, None]:
-    """Mock heavy imports before any test runs."""
-    with patch.dict(
-        "sys.modules",
-        {
-            "torch": MagicMock(),
-            "transformers": MagicMock(),
-            "transformers.utils": MagicMock(),
-            "transformers.utils.logging": MagicMock(),
-            "stable_whisper": None,
-        },
-    ):
-        yield
+def test_dependency_tests_keep_real_framework_modules() -> None:
+    """Dependency tests must not replace modules used by later audio tests."""
+    import torch
+
+    from insanely_fast_whisper_rocm.core import asr_backend
+
+    assert torch is asr_backend.torch
 
 
 def test_get_asr_pipeline_unwrapped_real() -> None:
     """Test _get_asr_pipeline_unwrapped by accessing the __wrapped__ attribute."""
-    # Import after mocking
     from insanely_fast_whisper_rocm.api.dependencies import get_asr_pipeline
 
     # The function should have a __wrapped__ attribute that raises RuntimeError
@@ -40,7 +31,6 @@ def test_get_asr_pipeline_unwrapped_real() -> None:
 
 def test_get_file_handler_unwrapped_real() -> None:
     """Test _get_file_handler_unwrapped by accessing the __wrapped__ attribute."""
-    # Import after mocking
     from insanely_fast_whisper_rocm.api.dependencies import get_file_handler
 
     # The function should have a __wrapped__ attribute that raises RuntimeError
@@ -54,7 +44,6 @@ def test_get_file_handler_unwrapped_real() -> None:
 
 def test_normalize_with_fastapi_param_real() -> None:
     """Test _normalize function by calling get_asr_pipeline with FastAPI param."""
-    # Import after mocking
     from insanely_fast_whisper_rocm.api.dependencies import get_asr_pipeline
 
     # Mock borrow_pipeline to avoid actual initialization
@@ -97,7 +86,6 @@ def test_normalize_with_fastapi_param_real() -> None:
 
 def test_get_file_handler_real() -> None:
     """Test get_file_handler function."""
-    # Import after mocking
     from insanely_fast_whisper_rocm.api.dependencies import get_file_handler
 
     with patch(

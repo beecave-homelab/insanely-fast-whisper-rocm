@@ -8,12 +8,12 @@ updated: 2026-04-25T20:13:41Z
 
 # Project Overview | Insanely Fast Whisper API (ROCm)
 
-A comprehensive Whisper-based speech recognition toolkit designed specifically to provide **AMD GPU (ROCm v6.4.1 & v7.0) support** for high-performance Automatic Speech Recognition (ASR) and translation. This package extends the capabilities of the original [insanely-fast-whisper](https://github.com/Vaibhavs10/insanely-fast-whisper) by providing multiple interfaces, ROCm compatibility, and production-ready architecture.
+A comprehensive Whisper-based speech recognition toolkit designed specifically to provide **AMD GPU (ROCm v7.2.4 candidate) support** for high-performance Automatic Speech Recognition (ASR) and translation. This package extends the capabilities of the original [insanely-fast-whisper](https://github.com/Vaibhavs10/insanely-fast-whisper) by providing multiple interfaces, ROCm compatibility, and production-ready architecture.
 
 > [!NOTE]
 > This overview is the **single source of truth** for developers working on this codebase.
 
-[![Python](https://img.shields.io/badge/Python-3.10+-blue)](https://www.python.org)
+[![Python](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org)
 [![Version](https://img.shields.io/badge/Version-v2.3.0-informational)](#version-summary)
 [![API](https://img.shields.io/badge/API-FastAPI-green)](#api-server-details)
 [![CLI](https://img.shields.io/badge/CLI-Click-yellow)](#cli-command-line-interface-details)
@@ -70,7 +70,7 @@ docker compose -f docker-compose.dev.yaml up --build -d
 curl -sSL https://pdm-project.org/install-pdm.py | python3 -
 
 # Install project dependencies (including dev and rocm groups)
-pdm install -G rocm-7-0,bench,dev
+pdm install --prod -G rocm-7-2-4 -G dev -G diarization
 
 # Activate the PDM-managed environment (optional, PDM handles it)
 # pdm shell
@@ -145,7 +145,7 @@ ______________________________________________________________________
 
 ### Primary Focus: ROCm Support
 
-- **AMD GPU (ROCm v6.4.1 & v7.0) Support**: First-class AMD GPU acceleration for Whisper models, tested with PyTorch 2.8.0+rocm7.0.0 and torchaudio 2.8.0+rocm7.0.0
+- **AMD GPU support**: ROCm 7.2.4 / Python 3.12 is the migration candidate; earlier ROCm 7.0 results are historical. See the [GPU acceptance plan](docs/issue-74-rocm-7-2-4-investigation.md#combined-python-312-candidate-acceptance).
 
 - **Extended Original Package**: Builds upon [insanely-fast-whisper](https://github.com/Vaibhavs10/insanely-fast-whisper) with additional interfaces and ROCm compatibility
 
@@ -1265,33 +1265,16 @@ Notes for ROCm users:
   - **`dependencies`**: Lists core runtime dependencies required for the application to function.
   - **`optional-dependencies`**: Defines groups of dependencies that are not required for the core functionality but can be installed for specific purposes. Key groups include:
     - `dev`: Tools for development, such as linters (`ruff`), testing frameworks (`pytest`, `pytest-cov`), and other utilities.
-    - `rocm-6-4-1`: Dependencies for AMD ROCm v6.4.1 GPU support with pinned torch/torchaudio and runtime versions.
-    - `rocm-7-0`: Dependencies for AMD ROCm v7.0 GPU support with pinned torch/torchaudio and runtime versions.
+    - `rocm-7-2-4`: Pins the exact matching AMD framework builds for the Python 3.12 candidate.
     - `bench`: Benchmarking utilities including `pyamdgpuinfo` for GPU metrics.
 
 #### ROCm Version-Specific Dependency Groups
 
-The project provides separate dependency groups for different ROCm versions to ensure compatibility:
-
-- **`rocm-6-4-1`**: For ROCm 6.4.1 with pinned PyTorch/torchaudio/runtime versions.
-
-  - Includes pinned versions: `torch==2.6.0+rocm6.4.1.git1ded221d`, `torchaudio==2.6.0+rocm6.4.1.gitd8831425`, `onnxruntime-rocm==1.22.2.post1`, `pytorch-triton-rocm==3.3.1`.
-
-- **`rocm-7-0`**: For ROCm 7.0 with pinned PyTorch/torchaudio/runtime versions.
-
-  - Includes pinned versions: `torch==2.8.0+rocm7.0.0.git64359f59`, `torchaudio==2.8.0+rocm7.0.0.git6e1c7fe9`, `onnxruntime-rocm==1.22.1`, `pytorch-triton-rocm==3.4.0`.
-
-**Install ROCm dependencies:**
+The current candidate uses `rocm-7-2-4` with Python 3.12, PyTorch 2.9.1, Torchaudio 2.9.0, Torchvision 0.24.0 and Triton 3.5.1, each matching the AMD ROCm 7.2.4 publication. Prior ROCm 6.4.1/7.0 groups are archived in the previous commit, with preserved reference files under `docs/historical-rocm/`. They are not supported by this Python 3.12 candidate.
 
 ```bash
-# For ROCm v6.4.1
-pdm install -G rocm-6-4-1
-
-# For ROCm v7.0
-pdm install -G rocm-7-0
-
-# For development with ROCm v7.0
-pdm install -G rocm-7-0,bench,dev
+pdm install --prod -G rocm-7-2-4 -G diarization
+pdm install --prod -G rocm-7-2-4 -G dev -G diarization
 ```
 
 - **`[tool.pdm]`**: Configures PDM-specific settings.
@@ -1317,14 +1300,11 @@ pdm install -G rocm-7-0,bench,dev
    By default, this installs core dependencies. To include optional groups:
 
    ```bash
-   # Install core + development tools
-   pdm install -G dev
+   # Install candidate runtime
+   pdm install --prod -G rocm-7-2-4 -G diarization
 
-   # Install core + ROCm v6.4.1 support
-   pdm install -G rocm-6-4-1
-
-   # Install core + development tools + ROCm v7.0 support
-   pdm install -G dev -G rocm-7-0
+   # Install candidate development tooling and runtime
+   pdm install --prod -G dev -G rocm-7-2-4 -G diarization
    ```
 
    PDM creates a `.venv` directory for the virtual environment and a `pdm.lock` file to ensure deterministic builds.
@@ -1350,20 +1330,12 @@ the source of truth for container builds to keep image sizes lean.
 Ideally, these `requirements.txt` files can be generated from `pdm.lock` using `pdm export` to ensure consistency:
 
 ```bash
-# Export default dependencies
-pdm export -o requirements.txt --without-hashes --prod
-
-# Export ROCm v7.0 dependencies used by containers (includes diarization)
-pdm export -G rocm-7-0,bench,diarization -o requirements-rocm-v7-0.txt --without-hashes
-
-# Export ROCm v6.4.1 dependencies used by containers (includes diarization)
-pdm export -G rocm-6-4-1,bench,diarization -o requirements-rocm-v6-4-1.txt --without-hashes
-
-# Export development dependencies
-pdm export -G dev -o requirements-dev.txt --without-hashes --no-default
-
-# Export all dependencies used by the dev container
-pdm export -G rocm-7-0,bench,dev,diarization -o requirements-all.txt --without-hashes --no-extras
+# Candidate runtime and development exports share pdm.lock (PDM 2.30+).
+pdm export --prod -G rocm-7-2-4 -G diarization -o requirements-container.txt --without-hashes
+pdm export --prod -G rocm-7-2-4 -G diarization -o requirements.txt --without-hashes
+pdm export --prod -G dev -G rocm-7-2-4 -G diarization -o requirements-all.txt --without-hashes
+pdm export --prod -G dev --no-default -o requirements-dev.txt --without-hashes
+pdm export -L pdm-reviewer.lock --no-default -G reviewer -o requirements-reviewer.txt --without-hashes
 ```
 
 This practice helps keep them synchronized with the PDM-managed dependencies.

@@ -17,6 +17,10 @@ from insanely_fast_whisper_rocm.utils.format_time import (
     format_srt_time,
     format_vtt_time,
 )
+from insanely_fast_whisper_rocm.utils.timestamp_utils import (
+    TimestampError,
+    extract_timestamps,
+)
 
 FormatterCallable = Callable[[dict[str, Any]], str]
 FormatterLike = FormatterCallable | type[BaseFormatter] | BaseFormatter
@@ -173,11 +177,23 @@ class ResponseFormatter:
         Returns:
             Segment dict with all OpenAI-expected keys present.
         """
+        # Stabilization fallback retains raw Hugging Face timestamp tuples.
+        # Preserve already-normalized start/end fields, using the tuple only
+        # when explicit values are unavailable.
+        start = chunk.get("start", 0.0)
+        end = chunk.get("end", 0.0)
+        if chunk.get("start") is None or chunk.get("end") is None:
+            try:
+                timestamps = extract_timestamps(chunk)
+            except TimestampError:
+                timestamps = None
+            if timestamps is not None:
+                start, end = timestamps
         seg: dict[str, Any] = {
             "id": chunk.get("id", idx),
             "seek": chunk.get("seek", 0),
-            "start": chunk.get("start", 0.0),
-            "end": chunk.get("end", 0.0),
+            "start": start,
+            "end": end,
             "text": chunk.get("text", ""),
             "tokens": chunk.get("tokens", []),
             "temperature": chunk.get("temperature", 0.0),

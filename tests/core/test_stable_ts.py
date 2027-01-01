@@ -2,9 +2,11 @@
 
 import importlib.util
 from collections.abc import Callable
+from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -90,6 +92,324 @@ def test_stabilize_success(
     assert "segments" in stabilised and not stabilised.get("chunks")
     # Added segment by fake_transcribe_any should be present
     assert any(seg["text"] == "!" for seg in stabilised["segments"])
+
+
+@pytest.mark.parametrize("single_chunk", [True, False])
+def test_stabilize__converts_all_pipeline_segments(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    single_chunk: bool,
+) -> None:
+    """Pass all segments to stable-whisper in both single- and multi-chunk shapes."""
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    chunks = [
+        {"text": "Hello", "timestamp": (0.0, 1.0)},
+        {"text": " world", "timestamp": [1.0, 2.0]},
+    ]
+    result = {"text": "Hello world", "chunks": chunks, "original_file": str(audio)}
+    if single_chunk:
+        result["segments"] = chunks
+    original = deepcopy(result)
+
+    def fake_transcribe_any(
+        inference_func: Callable[[], dict[str, Any]], **kwargs: object
+    ) -> dict[str, Any]:
+        converted = inference_func()
+        assert "chunks" not in converted
+        assert converted["segments"] == [
+            {"text": "Hello", "start": 0.0, "end": 1.0},
+            {"text": " world", "start": 1.0, "end": 2.0},
+        ]
+        converted["segments"][1]["start"] = 1.1
+        return converted
+
+    monkeypatch.setattr(
+        st, "stable_whisper", SimpleNamespace(transcribe_any=fake_transcribe_any)
+    )
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    stabilized = st.stabilize_timestamps(result)
+
+    assert stabilized["stabilized"] is True
+    assert stabilized["segments_count"] == 2
+    assert stabilized["segments"][1]["start"] == 1.1
+    assert stabilized["text"] == original["text"]
+    assert "chunks" not in stabilized
+    assert result == original
+
+
+@pytest.mark.parametrize("path", ["postprocess", "lambda"])
+@pytest.mark.parametrize(
+    "empty_output",
+    [
+        {"text": "", "segments": []},
+        {"text": "", "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}]},
+        {"text": "Hello", "segments": []},
+    ],
+)
+def test_stabilize__preserves_original_on_empty_refinement(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path: str,
+    empty_output: dict[str, Any],
+) -> None:
+    """Reject empty output on either stable-whisper path without losing source text."""
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    original = {
+        "text": "Hello",
+        "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}],
+        "original_file": str(audio),
+    }
+    snapshot = deepcopy(original)
+    messages: list[str] = []
+
+    def postprocess(converted: dict[str, Any], **kwargs: object) -> dict[str, Any]:
+        converted["segments"].clear()  # A dependency may mutate its input.
+        return empty_output
+
+    def transcribe_any(
+        inference: Callable[[], dict[str, Any]], **kwargs: object
+    ) -> dict[str, Any]:
+        if path == "postprocess":
+            raise RuntimeError("alternative unavailable")
+        inference()["segments"].clear()
+        return empty_output
+
+    monkeypatch.setattr(
+        st, "stable_whisper", SimpleNamespace(transcribe_any=transcribe_any)
+    )
+    monkeypatch.setattr(
+        st, "_postprocess", postprocess if path == "postprocess" else None
+    )
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+    result = st.stabilize_timestamps(original, progress_cb=messages.append)
+
+    assert result == snapshot
+    assert original == snapshot
+    assert not result.get("stabilized")
+    assert not any("successful" in message for message in messages)
+
+
+def test_stabilize__invalid_postprocess_retries_clean_input(
+    monkeypatch: pytest.MonkeyPatch, sample_result: dict[str, Any]
+) -> None:
+    """A failed postprocess attempt must not consume the lambda fallback's input."""
+
+    def empty_postprocess(
+        converted: dict[str, Any], **kwargs: object
+    ) -> dict[str, Any]:
+        converted["segments"].clear()
+        return {"text": "", "segments": []}
+
+    def transcribe_any(
+        inference: Callable[[], dict[str, Any]], **kwargs: object
+    ) -> dict[str, Any]:
+        converted = inference()
+        assert len(converted["segments"]) == 2
+        return converted
+
+    monkeypatch.setattr(
+        st, "stable_whisper", SimpleNamespace(transcribe_any=transcribe_any)
+    )
+    monkeypatch.setattr(st, "_postprocess", empty_postprocess)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+    result = st.stabilize_timestamps(sample_result)
+
+    assert result["stabilized"] is True
+    assert result["segments_count"] == 2
+    assert result["stabilization_path"] == "lambda"
+
+
+@pytest.mark.parametrize("end", [None, float("inf"), float("nan")])
+def test_stabilize__preserves_spoken_tail_without_end_timestamp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, end: float | None
+) -> None:
+    """Never pass a partially dropped speech result to stable-whisper."""
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    chunks = [
+        {"text": "Hello", "timestamp": [0.0, 1.0]},
+        {"text": " world", "timestamp": [1.0, end]},
+    ]
+    source = {
+        "text": "Hello world",
+        "segments": chunks,
+        "chunks": chunks,
+        "original_file": str(audio),
+    }
+    snapshot = deepcopy(source)
+    refine = MagicMock(
+        return_value={
+            "text": "Hello",
+            "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}],
+        }
+    )
+    monkeypatch.setattr(st, "stable_whisper", SimpleNamespace(transcribe_any=refine))
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    result = st.stabilize_timestamps(source)
+
+    refine.assert_not_called()
+    assert result == snapshot
+    assert source == snapshot
+    assert not result.get("stabilized")
+
+
+@pytest.mark.parametrize(
+    "refined",
+    [
+        {
+            "text": "hello world",
+            "segments": [
+                {"text": "hello", "start": 0.0, "end": 1.0},
+                {"text": " world", "start": 0.0, "end": 1.0},
+            ],
+        },
+        {
+            "text": "hello world",
+            "segments": [
+                {"text": "", "start": 0.0, "end": 1.0},
+                {"text": " ", "start": 1.0, "end": 2.0},
+            ],
+        },
+        {"text": "hello", "segments": [{"text": "hello", "start": 0.0, "end": 1.0}]},
+        {
+            "text": "hello world",
+            "segments": [{"text": "hello", "start": 0.0, "end": 1.0}],
+        },
+        {
+            "text": "hello world",
+            "segments": [{"text": "hello world", "start": 0.0, "end": float("inf")}],
+        },
+    ],
+)
+def test_stabilize__rejects_corrupt_or_lossy_refinement(
+    monkeypatch: pytest.MonkeyPatch,
+    sample_result: dict[str, Any],
+    refined: dict[str, Any],
+) -> None:
+    """Reject collapsed timestamps, missing speech, and non-finite times centrally."""
+    snapshot = deepcopy(sample_result)
+    monkeypatch.setattr(
+        st,
+        "stable_whisper",
+        SimpleNamespace(transcribe_any=lambda *args, **kwargs: refined),
+    )
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    result = st.stabilize_timestamps(sample_result)
+
+    assert result == snapshot
+    assert not result.get("stabilized")
+
+
+@pytest.mark.parametrize("path", ["postprocess", "lambda"])
+@pytest.mark.parametrize("collapsed", ["single", "minority", "nested_words"])
+def test_stabilize__rejects_any_zero_duration_interval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    path: str,
+    collapsed: str,
+) -> None:
+    """Reject collapsed intervals even when they are unique and not the majority."""
+    audio = tmp_path / "synthetic.wav"
+    audio.touch()
+    count = 1 if collapsed == "single" else 33
+    segments = [
+        {"text": f" word{idx}", "start": float(idx), "end": idx + 0.5}
+        for idx in range(count)
+    ]
+    text = "".join(segment["text"] for segment in segments)
+    source = {"text": text, "segments": segments, "original_file": str(audio)}
+    snapshot = deepcopy(source)
+    refined = deepcopy(source)
+    if collapsed == "nested_words":
+        refined["segments"][4]["words"] = [{"word": " word4", "start": 4.0, "end": 4.0}]
+    else:
+        for index in range(1 if collapsed == "single" else 5):
+            refined["segments"][index]["end"] = refined["segments"][index]["start"]
+
+    postprocess = MagicMock(return_value=refined)
+    fallback = MagicMock(return_value=refined)
+    monkeypatch.setattr(st, "stable_whisper", SimpleNamespace(transcribe_any=fallback))
+    monkeypatch.setattr(
+        st, "_postprocess", postprocess if path == "postprocess" else None
+    )
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    messages: list[str] = []
+    result = st.stabilize_timestamps(source, progress_cb=messages.append)
+
+    assert result == snapshot
+    assert source == snapshot
+    assert not result.get("stabilized")
+    assert not any("successful" in message for message in messages)
+    if path == "postprocess":
+        postprocess.assert_called_once()
+    fallback.assert_called_once()
+
+
+def test_stabilize__accepts_positive_nested_word_timings(
+    monkeypatch: pytest.MonkeyPatch, sample_result: dict[str, Any]
+) -> None:
+    """Keep legitimate word-level output with positive finite intervals."""
+    refined = {
+        "text": "hello world",
+        "segments": [
+            {
+                "text": "hello world",
+                "start": 0.0,
+                "end": 2.5,
+                "words": [
+                    {"word": "hello", "start": 0.0, "end": 0.9},
+                    {"word": " world", "start": 1.1, "end": 2.5},
+                ],
+            }
+        ],
+    }
+    monkeypatch.setattr(
+        st,
+        "stable_whisper",
+        SimpleNamespace(transcribe_any=MagicMock(return_value=refined)),
+    )
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    result = st.stabilize_timestamps(sample_result)
+
+    assert result["stabilized"] is True
+    assert result["segments"] == refined["segments"]
+
+
+def test_stabilize__accepts_formatting_only_refinement(
+    monkeypatch: pytest.MonkeyPatch, sample_result: dict[str, Any]
+) -> None:
+    """Do not reject punctuation, spacing or case improvements to the same words."""
+    refined = {
+        "text": "Hello, world!",
+        "segments": [
+            {"text": "Hello,", "start": 0.0, "end": 1.0},
+            {"text": " world!", "start": 2.1, "end": 3.0},
+        ],
+    }
+    monkeypatch.setattr(
+        st,
+        "stable_whisper",
+        SimpleNamespace(transcribe_any=lambda *args, **kwargs: refined),
+    )
+    monkeypatch.setattr(st, "_postprocess", None)
+    monkeypatch.setattr(st, "_postprocess_alt", None)
+
+    result = st.stabilize_timestamps(sample_result)
+
+    assert result["stabilized"] is True
+    assert result["text"] == "Hello, world!"
+    assert result["segments"][1]["start"] == 2.1
 
 
 def test_to_dict_with_dict() -> None:
@@ -250,8 +570,8 @@ def test_stabilize_transcribe_any_failure_with_postprocess(
         converted: dict[str, Any], audio: str, **kwargs: object
     ) -> dict[str, Any]:
         return {
-            "segments": [{"text": "processed", "start": 0.0, "end": 1.0}],
-            "text": "processed result",
+            "segments": [{"text": "hello world", "start": 0.0, "end": 3.0}],
+            "text": "hello world",
         }
 
     mock_sw = SimpleNamespace(transcribe_any=failing_transcribe_any)
@@ -312,10 +632,9 @@ def test_stabilize_segments_without_timestamps(
 
     stabilized = st.stabilize_timestamps(sample_result)
 
-    # Should still be stabilized but keep original chunks since no timestamps
-    assert stabilized.get("stabilized") is True
-    assert "chunks" in stabilized  # Original chunks preserved
-    assert "segments" in stabilized
+    # Timestamp-free output cannot be a successful stabilization.
+    assert stabilized == sample_result
+    assert not stabilized.get("stabilized")
 
 
 def test_convert_to_stable_comprehensive_edge_cases() -> None:
@@ -475,8 +794,8 @@ def test_stabilize_with_progress_callback_success_postprocess(
         converted: dict[str, Any], audio: str, **kwargs: object
     ) -> dict[str, Any]:
         return {
-            "segments": [{"text": "processed", "start": 0.0, "end": 1.0}],
-            "text": "processed result",
+            "segments": [{"text": "hello world", "start": 0.0, "end": 3.0}],
+            "text": "hello world",
         }
 
     mock_sw = SimpleNamespace(transcribe_any=lambda *a, **k: None)
@@ -567,8 +886,8 @@ def test_stabilize_postprocess_typeerror_fallback(
             raise TypeError("Unexpected keyword argument")
         # Second call with minimal args succeeds
         return {
-            "segments": [{"text": "fallback", "start": 0.0, "end": 1.0}],
-            "text": "fallback result",
+            "segments": [{"text": "hello world", "start": 0.0, "end": 3.0}],
+            "text": "hello world",
         }
 
     mock_sw = SimpleNamespace(transcribe_any=lambda *a, **k: None)
