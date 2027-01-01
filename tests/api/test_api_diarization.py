@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import io
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
 from tests.api.conftest import DUMMY_WAV_HEADER
 
 from insanely_fast_whisper_rocm.core.errors import DiarizationError
+from insanely_fast_whisper_rocm.core.integrations import stable_ts
 
 
 @pytest.fixture()
@@ -291,7 +294,11 @@ def test_post_transcriptions__sets_stabilized_flag_on_success(
     """verbose_json includes stabilized: true when stabilization succeeds."""
     with patch(
         "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
-        return_value={"text": "Hello", "chunks": []},
+        return_value={
+            "text": "Hello",
+            "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}],
+            "stabilized": True,
+        },
     ):
         audio_file = io.BytesIO(DUMMY_WAV_HEADER)
         response = client.post(
@@ -305,6 +312,174 @@ def test_post_transcriptions__sets_stabilized_flag_on_success(
     assert response.status_code == 200
     body = response.json()
     assert body.get("stabilized") is True
+
+
+@pytest.mark.parametrize("endpoint", ["transcriptions", "translations"])
+def test_stabilized_flag_on_unchanged_result(
+    client: TestClient,
+    mock_orchestrator: pytest.MonkeyPatch,
+    endpoint: str,
+) -> None:
+    """Report stabilization failure when the wrapper returns its original result."""
+    with patch(
+        "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
+        side_effect=lambda result, **kwargs: result,
+    ):
+        response = client.post(
+            f"/v1/audio/{endpoint}",
+            files={"file": ("test.wav", io.BytesIO(DUMMY_WAV_HEADER), "audio/wav")},
+            data={"stabilize": "true", "response_format": "verbose_json"},
+        )
+    assert response.status_code == 200
+    assert response.json()["stabilized"] is False
+
+
+def test_translation__preserves_original_when_five_of_33_intervals_collapse(
+    client: TestClient,
+    mock_orchestrator: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Reject the GPU-reported minority collapse through the actual API route."""
+    audio = tmp_path / "source.wav"
+    audio.write_bytes(DUMMY_WAV_HEADER)
+    output = tmp_path / "result.json"
+    segments = [
+        {"text": f" word{idx}", "start": float(idx), "end": idx + 0.5}
+        for idx in range(33)
+    ]
+    text = "".join(segment["text"] for segment in segments)
+    mock_orchestrator.run_transcription.return_value = {
+        "text": text,
+        "segments": segments,
+        "chunks": segments,
+        "original_file": str(audio),
+        "output_file_path": str(output),
+    }
+    collapsed = [dict(segment) for segment in segments]
+    for index in (0, 4, 9, 21, 32):
+        collapsed[index]["end"] = collapsed[index]["start"]
+    refined = {"text": text, "segments": collapsed}
+    mock_refine = MagicMock(return_value=refined)
+    monkeypatch.setattr(
+        stable_ts, "stable_whisper", SimpleNamespace(transcribe_any=mock_refine)
+    )
+    monkeypatch.setattr(stable_ts, "_postprocess", None)
+    monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
+    monkeypatch.setattr(
+        "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
+        stable_ts.stabilize_timestamps,
+    )
+
+    response = client.post(
+        "/v1/audio/translations",
+        files={"file": ("test.wav", io.BytesIO(DUMMY_WAV_HEADER), "audio/wav")},
+        data={
+            "stabilize": "true",
+            "timestamp_type": "word",
+            "response_format": "verbose_json",
+            "diarize": "false",
+        },
+    )
+
+    mock_refine.assert_called_once()
+    assert mock_orchestrator.run_transcription.call_args.kwargs["task"] == "translate"
+    assert (
+        mock_orchestrator.run_transcription.call_args.kwargs["timestamp_type"] == "word"
+    )
+    assert response.status_code == 200
+    assert response.json()["stabilized"] is False
+    assert response.json()["text"] == text
+    assert len(response.json()["segments"]) == 33
+    assert all(
+        interval["end"] > interval["start"] for interval in response.json()["segments"]
+    )
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["stabilized"] is False
+    assert saved["text"] == text
+    assert saved["segments"] == segments
+    assert saved["chunks"] == segments
+
+
+@pytest.mark.parametrize("endpoint", ["transcriptions", "translations"])
+@pytest.mark.parametrize("success", [True, False])
+@pytest.mark.parametrize("response_format", ["text", "verbose_json"])
+def test_api__single_chunk_hf_alias_preserves_text(
+    client: TestClient,
+    mock_orchestrator: MagicMock,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    endpoint: str,
+    success: bool,
+    response_format: str,
+) -> None:
+    """Keep nonempty ASR text and timestamps even when stable-ts returns nothing."""
+    audio = tmp_path / "source.wav"
+    audio.write_bytes(DUMMY_WAV_HEADER)
+    chunks = [
+        {"text": "Hello", "timestamp": [0.0, 1.0]},
+        {"text": " world!", "timestamp": [1.0, 2.0]},
+    ]
+    output = tmp_path / "result.json"
+    mock_orchestrator.run_transcription.return_value = {
+        "text": "Hello world!",
+        "chunks": chunks,
+        "segments": chunks,  # real single-chunk backend aliases the two lists
+        "audio_file_path": str(audio),
+        "original_file": "display-name.wav",
+        "output_file_path": str(output),
+    }
+
+    def refine(
+        inference: Callable[[], dict[str, Any]], **_kwargs: object
+    ) -> dict[str, Any]:
+        """Mirror the stable-ts empty output when conversion loses timestamps.
+
+        Returns:
+            Converted result, or the empty result returned after data loss.
+        """
+        converted = inference()
+        if not success or not converted["segments"]:
+            return {"text": "", "segments": []}
+        return converted
+
+    monkeypatch.setattr(stable_ts.constants, "SKIP_FS_CHECKS", False)
+    mock_refine = MagicMock(side_effect=refine)
+    monkeypatch.setattr(
+        stable_ts, "stable_whisper", SimpleNamespace(transcribe_any=mock_refine)
+    )
+    monkeypatch.setattr(stable_ts, "_postprocess", None)
+    monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
+    monkeypatch.setattr(
+        "insanely_fast_whisper_rocm.api.routes.stabilize_timestamps",
+        stable_ts.stabilize_timestamps,
+    )
+    response = client.post(
+        f"/v1/audio/{endpoint}",
+        files={"file": ("test.wav", io.BytesIO(DUMMY_WAV_HEADER), "audio/wav")},
+        data={
+            "stabilize": "true",
+            "timestamp_type": "word",
+            "response_format": response_format,
+            "diarize": "false",
+        },
+    )
+    assert response.status_code == 200
+    mock_refine.assert_called_once()
+    assert mock_refine.call_args.kwargs["audio"] == str(audio.resolve())
+    if response_format == "text":
+        assert response.text == "Hello world!"
+    else:
+        body = response.json()
+        assert body["text"] == "Hello world!"
+        assert body["stabilized"] is success
+        assert [(part["start"], part["end"]) for part in body["segments"]] == [
+            (0.0, 1.0),
+            (1.0, 2.0),
+        ]
+    saved = json.loads(output.read_text(encoding="utf-8"))
+    assert saved["text"] == "Hello world!"
+    assert saved["stabilized"] is success
 
 
 def test_stabilized_flag_on_failure(

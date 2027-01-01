@@ -150,6 +150,66 @@ def test_transcribe_handler_fallback_on_corrupted_stabilization() -> None:
     assert final_result["segments"][0]["start"] == 0.0
 
 
+@pytest.mark.parametrize("outcome", ["success", "skipped", "corrupt"])
+def test_transcribe__reports_actual_stabilization_status(outcome: str) -> None:
+    """Report stabilization completion only when accepted, without losing the source."""
+    original = {
+        "text": "Hello world",
+        "segments": [
+            {"text": "Hello", "start": 0.0, "end": 1.0},
+            {"text": " world", "start": 1.0, "end": 2.0},
+        ],
+    }
+    refined = {
+        **original,
+        "stabilized": True,
+        "segments": [
+            {"text": "Hello", "start": 0.0, "end": 0.9},
+            {"text": " world", "start": 1.1, "end": 2.0},
+        ],
+    }
+    if outcome == "corrupt":
+        refined["segments"] = [
+            {"text": "Hello", "start": 0.0, "end": 0.0},
+            {"text": " world", "start": 0.0, "end": 0.0},
+        ]
+    progress = unittest.mock.MagicMock()
+    progress.cancelled = False
+    orchestrator = unittest.mock.MagicMock()
+    orchestrator.run_transcription.return_value = original
+    with (
+        unittest.mock.patch(
+            "insanely_fast_whisper_rocm.webui.handlers.create_orchestrator",
+            return_value=orchestrator,
+        ),
+        unittest.mock.patch(
+            "insanely_fast_whisper_rocm.webui.handlers.stabilize_timestamps",
+            return_value=original if outcome == "skipped" else refined,
+        ),
+    ):
+        result = handlers.transcribe(
+            "/fake/audio.mp3",
+            TranscriptionConfig(stabilize=True, diarize=False),
+            FileHandlingConfig(),
+            progress_tracker_instance=progress,
+        )
+    statuses = [
+        call.kwargs["desc"] for call in progress.call_args_list if "desc" in call.kwargs
+    ]
+    assert any("Stabilization complete" in status for status in statuses) is (
+        outcome == "success"
+    )
+    assert any("Stabilization not applied" in status for status in statuses) is (
+        outcome != "success"
+    )
+    assert result["stabilized"] is (outcome == "success")
+    assert (
+        result["segments"]
+        == (refined if outcome == "success" else original)["segments"]
+    )
+    assert result["text"] == original["text"]
+
+
 def test_transcribe_raises_on_progress_cancellation() -> None:
     """Ensure transcribe aborts when the progress tracker signals cancellation."""
 
@@ -213,17 +273,19 @@ def test_prepare_temp_downloadable_file_invalid_format() -> None:
             )
 
 
-def test_prepare_temp_downloadable_file_oserror() -> None:
+def test_prepare_temp_downloadable_file_oserror(tmp_path: Path) -> None:
     """Test _prepare_temp_downloadable_file raises OSError when write fails."""
     raw_data = {"text": "Test"}
 
-    # Use a non-writable path to trigger OSError
+    # A regular file cannot also contain an export file, even as root.
+    not_directory = tmp_path / "not-a-directory"
+    not_directory.write_text("occupied", encoding="utf-8")
     with pytest.raises(OSError):
         _prepare_temp_downloadable_file(
             raw_data=raw_data,
             format_type="txt",
             original_audio_stem="test",
-            temp_dir=Path("/nonexistent/path"),
+            temp_dir=not_directory,
             task=TaskType.TRANSCRIBE,
         )
 

@@ -15,7 +15,18 @@ from insanely_fast_whisper_rocm.core.formatters import (
     SrtFormatter,
     build_quality_segments,
 )
+from insanely_fast_whisper_rocm.utils import constants
 from insanely_fast_whisper_rocm.utils.srt_quality import compute_srt_quality
+
+
+@pytest.fixture(autouse=True)
+def _subtitle_quality_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the current subtitle policy independently of the caller's environment."""
+    monkeypatch.setattr(constants, "MIN_CPS", 8.0)
+    monkeypatch.setattr(constants, "MAX_CPS", 22.0)
+    monkeypatch.setattr(constants, "MIN_SEGMENT_DURATION_SEC", 0.9)
+    monkeypatch.setattr(constants, "MAX_SEGMENT_DURATION_SEC", 4.0)
+    monkeypatch.setattr(constants, "MAX_LINE_CHARS", 42)
 
 
 def _fake_segments_ok() -> list[dict[str, Any]]:
@@ -151,22 +162,21 @@ class TestSrtQuality:
 
         sample_offenders = details["sample_offenders"]
         assert sample_offenders["line_length"] == []
-        # Both segments exceed MAX_CPS=17.0
-        assert len(sample_offenders["cps"]) == 2
-        for offender in sample_offenders["cps"]:
-            assert offender["category"] == "above_max"
-            assert offender["cps"] > 17.0
+        # Both segments fit the current 8–22 CPS policy.
+        assert cps_histogram["within_range"] == len(segments)
+        assert cps_histogram["below_min"] == cps_histogram["above_max"] == 0
+        assert sample_offenders["cps"] == []
 
     def test_quality_sample_offenders_capture_long_lines_and_cps(self) -> None:
         """Sample offenders list lines exceeding limits and CPS outliers."""
         long_line = "A" * 60
         segments = [
             {"start": 0.0, "end": 0.5, "text": "Hi."},
-            {"start": 0.5, "end": 5.5, "text": long_line},
+            {"start": 0.5, "end": 2.5, "text": long_line},
         ]
         srt_text = (
             "1\n00:00:00,000 --> 00:00:00,500\nHi.\n\n"
-            f"2\n00:00:00,500 --> 00:00:05,500\n{long_line}\n"
+            f"2\n00:00:00,500 --> 00:00:02,500\n{long_line}\n"
         )
 
         quality = compute_srt_quality(segments=segments, srt_text=srt_text)
@@ -174,7 +184,7 @@ class TestSrtQuality:
 
         boundary_counts = details["boundary_counts"]
         assert boundary_counts["too_short"] == 1
-        # 5.0s segment is not too_long since MAX_SEGMENT_DURATION_SEC=5.5
+        # The second segment lasts 2s (inside the 0.9–4s duration range).
         assert boundary_counts["too_long"] == 0
 
         sample_offenders = details["sample_offenders"]
@@ -182,10 +192,46 @@ class TestSrtQuality:
             long_line in offender["line"]
             for offender in sample_offenders["line_length"]
         )
-        assert any(
-            offender["category"] != "within_range"
-            for offender in sample_offenders["cps"]
-        )
+        assert [offender["category"] for offender in sample_offenders["cps"]] == [
+            "below_min",
+            "above_max",
+        ]
+        assert [offender["cps"] for offender in sample_offenders["cps"]] == [6.0, 30.0]
+
+    @pytest.mark.parametrize(
+        ("duration", "expected"),
+        [
+            (0.8, "too_short"),
+            (0.9, "within_range"),
+            (4.0, "within_range"),
+            (4.1, "too_long"),
+        ],
+    )
+    def test_quality_duration_boundaries(self, duration: float, expected: str) -> None:
+        """Duration boundaries are inclusive; outliers remain penalized."""
+        details = compute_srt_quality(
+            segments=[{"start": 0.0, "end": duration, "text": "A" * 15}],
+            srt_text="A" * 15,
+        )["details"]
+        assert details["boundary_counts"][expected] == 1
+
+    @pytest.mark.parametrize(
+        ("length", "expected"),
+        [
+            (7, "below_min"),
+            (8, "within_range"),
+            (22, "within_range"),
+            (23, "above_max"),
+        ],
+    )
+    def test_quality_cps_boundaries(self, length: int, expected: str) -> None:
+        """CPS boundaries are inclusive; outliers remain diagnostic."""
+        text = "A" * length
+        details = compute_srt_quality(
+            segments=[{"start": 0.0, "end": 1.0, "text": text}],
+            srt_text=text,
+        )["details"]
+        assert details["cps_histogram"][expected] == 1
 
 
 class TestSrtQualityDurations:
