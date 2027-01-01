@@ -286,7 +286,9 @@ def stabilize_timestamps(
             progress_cb("stable-ts unavailable; skipping stabilization")
         return result
 
-    audio_path_str = result.get("original_file") or result.get("audio_file_path")
+    # The pipeline stores the actual source separately from the display filename.
+    # Only use the legacy original_file field when there is no canonical path.
+    audio_path_str = result.get("audio_file_path") or result.get("original_file")
     if not audio_path_str:
         logger.error(
             "Audio path missing from transcription result; cannot stabilize timestamps"
