@@ -541,8 +541,8 @@ def _run_task(
                     result = stabilized_result
                     # stable-ts confirms refinement, not each optional stage.
                     # Compatibility retries may omit the requested keywords.
-                    reporter.on_postprocess_finished("stable-ts")
                     if progress_enabled and not quiet:
+                        reporter.on_postprocess_finished("stable-ts")
                         if demucs:
                             click.echo("Demucs requested; execution not confirmed.")
                         if vad:

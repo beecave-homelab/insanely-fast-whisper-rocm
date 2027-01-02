@@ -59,6 +59,31 @@ def _is_cjk_character(character: str) -> bool:
     ))
 
 
+def _is_dotted_token_boundary(left: str, right: str) -> bool:
+    """Recognize likely internal dots rather than sentence punctuation.
+
+    This is deliberately a small heuristic: fragmented text does not always
+    reveal whether a period is a sentence boundary or part of a token.
+
+    Returns:
+        True when the fragments likely share a dotted token.
+    """
+    # Consecutive single-letter dotted abbreviations (e.g. or U.S.).
+    if re.search(r"(?:^|[^A-Za-z])(?:[A-Za-z]\.)+$", left) and re.match(
+        r"[A-Za-z]\.", right
+    ):
+        return True
+    # Preserve explicit, incomplete URL prefixes and common bare-domain
+    # suffixes. Avoid treating common prose words (such as Dutch "de" or
+    # "net" before another word) as domain suffixes.
+    if re.search(r"(?:https?://[A-Za-z0-9-]+|\bwww(?:\.[A-Za-z0-9-]+)?)\.$", left):
+        return True
+    return bool(
+        re.search(r"(?<![\w-])[a-z0-9][a-z0-9-]*\.$", left)
+        and re.match(r"(?:com|org|edu|gov|nl)\b|net(?=$|[./:?#,;!?])", right)
+    )
+
+
 def _needs_fragment_separator(left: str, right: str) -> bool:
     """Return whether adjacent ASR fragments need an inserted space.
 
@@ -74,6 +99,8 @@ def _needs_fragment_separator(left: str, right: str) -> bool:
 
     left_character = left[-1]
     right_character = right[0]
+    if left_character == "." and _is_dotted_token_boundary(left, right):
+        return False
     # A missing space after Latin sentence/clause punctuation is a word
     # boundary too. Avoid splitting numeric tokens (3.15) or CJK text.
     if left_character in ".,;:!?" and unicodedata.name(right_character, "").startswith(

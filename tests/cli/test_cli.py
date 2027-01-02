@@ -985,9 +985,14 @@ class TestStableTS:
         finally:
             tmp_path.unlink(missing_ok=True)
 
+    @pytest.mark.parametrize("quiet", [False, True])
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
     def test_stabilize_compatibility_retry_does_not_claim_optional_stages(
-        self, mock_process: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+        self,
+        mock_process: Mock,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        quiet: bool,
     ) -> None:
         """An accepted retry without optional keywords proves only refinement."""
         from insanely_fast_whisper_rocm.core.integrations import stable_ts
@@ -1013,17 +1018,20 @@ class TestStableTS:
         monkeypatch.setattr(stable_ts, "stable_whisper", Mock())
         monkeypatch.setattr(stable_ts, "_postprocess", legacy_postprocess)
         monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
-        result = self.runner.invoke(
-            cli, ["transcribe", str(source), "--stabilize", "--demucs", "--vad"]
-        )
+        monkeypatch.chdir(tmp_path)
+        args = ["transcribe", str(source), "--stabilize", "--demucs", "--vad"]
+        if quiet:
+            args.append("--quiet")
+        result = self.runner.invoke(cli, args)
         assert result.exit_code == 0
         assert calls == [str(source.resolve())]
         assert "Demucs vocals isolated" not in result.output
         assert "VAD applied" not in result.output
-        assert "Timestamps stabilized" in result.output
-        assert "Demucs requested" in result.output
-        assert "VAD requested" in result.output
-        assert "execution not confirmed" in result.output
+        assert ("Timestamps stabilized" in result.output) is not quiet
+        assert ("Demucs requested" in result.output) is not quiet
+        assert ("VAD requested" in result.output) is not quiet
+        assert ("execution not confirmed" in result.output) is not quiet
+        assert len(list(tmp_path.rglob("*.json"))) == 1
 
     @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
