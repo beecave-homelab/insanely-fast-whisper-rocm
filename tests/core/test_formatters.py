@@ -35,13 +35,21 @@ class TestTxtFormatter:
         }
         assert TxtFormatter.format(result) == "Hello world!"
 
-    @pytest.mark.parametrize("key", ["segments", "chunks"])
+    @pytest.mark.parametrize("key", ["segments", "chunks", "diarized"])
     @pytest.mark.parametrize(
         ("fragments", "expected"),
         [
             (["Hello.", "World!"], "Hello. World!"),
             (["Hello.", "world!"], "Hello. world!"),
             (["Visit example.", "com"], "Visit example.com"),
+            (["Visit https://docs.github.", "io"], "Visit https://docs.github.io"),
+            (["Visit https://example.", "co.", "uk"], "Visit https://example.co.uk"),
+            (["Visit www.docs.github.", "io"], "Visit www.docs.github.io"),
+            (["Visit https://example.com.", "and"], "Visit https://example.com. and"),
+            (
+                ["Visit https://docs.github.io.", "next"],
+                "Visit https://docs.github.io. next",
+            ),
             (["Visit example.", "net"], "Visit example.net"),
             (["Het is klaar.", "de volgende"], "Het is klaar. de volgende"),
             (["Het is klaar.", "net op tijd"], "Het is klaar. net op tijd"),
@@ -65,8 +73,44 @@ class TestTxtFormatter:
         self, key: str, fragments: list[str], expected: str
     ) -> None:
         """Keep Latin clause boundaries, decimals, and CJK text readable."""
-        result = {"text": "", key: [{"text": text} for text in fragments]}
+        if key == "diarized":
+            result = {
+                "diarized": True,
+                "chunks": [
+                    {"text": text, "speaker": "SPEAKER_00"} for text in fragments
+                ],
+            }
+            expected = f"[SPEAKER_00] {expected}"
+        else:
+            result = {"text": "", key: [{"text": text} for text in fragments]}
         assert TxtFormatter.format(result) == expected
+
+    def test_txt_formatter__bounded_join_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Do not scan the accumulated transcript at each fragment boundary."""
+        observed_sizes: list[int] = []
+        original = formatters._needs_fragment_separator
+
+        def observe(left: str, right: str, preceding_character: str) -> bool:
+            observed_sizes.append(len(left))
+            return original(left, right, preceding_character)
+
+        monkeypatch.setattr(formatters, "_needs_fragment_separator", observe)
+        fragments = ["This is an ordinary sentence."] * 4000
+        assert TxtFormatter._join_fragments(fragments) == " ".join(fragments)
+        assert len(observed_sizes) == len(fragments)
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        fragments = ["Hello"] + ["."] * 4096 + ["World"]
+        assert (
+            TxtFormatter._join_fragments(fragments) == "Hello" + "." * 4096 + " World"
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        fragments = ["你"] * 4096
+        assert TxtFormatter._join_fragments(fragments) == "".join(fragments)
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
 
     def test_txt_formatter__null_text_recovers_fragments(self) -> None:
         """Treat null aggregate text as missing and recover useful fragments."""
