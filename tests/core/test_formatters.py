@@ -91,6 +91,11 @@ class TestTxtFormatter:
             (["(https://example.", "museum)"], "(https://example.museum)"),
             (['"https://docs.github.', 'io"'], '"https://docs.github.io"'),
             (["U.", "S.", "Army"], "U.S. Army"),
+            (["U.", "S", ".", " Army"], "U.S. Army"),
+            (["U.", "S", ".", "Army"], "U.S. Army"),
+            (["e.", "g", ". this"], "e.g. this"),
+            (["(U.", "S", ".", " Army)"], "(U.S. Army)"),
+            (["End.", "S", ".", " Next"], "End. S. Next"),
             (["Dr.", "Smith"], "Dr. Smith"),
             (["Hello", ",", "world!"], "Hello, world!"),
             (["Één?", "Ja!"], "Één? Ja!"),
@@ -164,6 +169,12 @@ class TestTxtFormatter:
         url_fragments = ["Visit https://example.com/search?", "q=test"] * 4096
         assert TxtFormatter._join_fragments(url_fragments) == " ".join(
             ["Visit https://example.com/search?q=test"] * 4096
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        initialisms = ["U.", "S", ".", " Army"] * 4096
+        assert TxtFormatter._join_fragments(initialisms) == " ".join(
+            ["U.S. Army"] * 4096
         )
         assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
         observed_sizes.clear()

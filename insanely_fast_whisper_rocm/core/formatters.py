@@ -434,10 +434,25 @@ class TxtFormatter(BaseFormatter):
         parts: list[str] = []
         suffix = ""
         preceding_character = ""
-        for fragment in fragments:
+        for index, fragment in enumerate(fragments):
             if not fragment:
                 continue
-            if _needs_fragment_separator(suffix, fragment, preceding_character):
+            # A single-letter initialism may have its period in the next
+            # fragment. Preview just that character for the spacing decision.
+            # The actual fragments are still appended without modification.
+            boundary_fragment = fragment
+            if (
+                suffix.endswith(".")
+                and len(fragment) == 1
+                and fragment.isascii()
+                and fragment.isalpha()
+                and index + 1 < len(fragments)
+                and fragments[index + 1].startswith(".")
+            ):
+                boundary_fragment += "."
+            if _needs_fragment_separator(
+                suffix, boundary_fragment, preceding_character
+            ):
                 parts.append(" ")
                 suffix = ""
                 preceding_character = " "

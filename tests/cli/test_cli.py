@@ -1058,6 +1058,7 @@ class TestStableTS:
             ],
             "runtime_seconds": 1.0,
         }
+        expected = json.loads(json.dumps(original_result))
         mock_process.return_value = original_result
         # Skipped stabilization: the original result is returned unchanged,
         # with no "stabilized" key set, as core.stable_ts does.
@@ -1087,7 +1088,11 @@ class TestStableTS:
         assert "VAD applied" not in result.output
         assert "Stabilization not applied; original transcription kept" in result.output
         assert "corrupted timestamps" not in result.output
-        assert output_path.is_file()
+        assert "Timestamps stabilized" not in result.output
+        exported = json.loads(output_path.read_text(encoding="utf-8"))
+        assert exported["stabilized"] is False
+        for key in ("text", "chunks", "segments"):
+            assert exported[key] == expected[key]
 
     @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
@@ -1095,17 +1100,20 @@ class TestStableTS:
         self, mock_process: Mock, mock_stabilize: Mock, tmp_path: Path
     ) -> None:
         """A produced but corrupt refinement still warns about corruption."""
-        mock_process.return_value = {
+        original_result = {
             "text": "Hello world.",
-            "chunks": [],
+            "chunks": [{"text": "Hello world.", "timestamp": (0.0, 3.0)}],
+            "segments": [{"start": 0.0, "end": 3.0, "text": "Hello world."}],
             "runtime_seconds": 1.0,
         }
+        expected = json.loads(json.dumps(original_result))
+        mock_process.return_value = original_result
         mock_stabilize.return_value = {
-            "text": "Hello world.",
+            "text": "Corrupt refinement.",
             "stabilized": True,
             "segments": [
-                {"start": 0.0, "end": 1.0, "text": "Hello"},
-                {"start": 0.0, "end": 1.0, "text": "world."},
+                {"start": 0.0, "end": 1.0, "text": "Corrupt"},
+                {"start": 0.0, "end": 1.0, "text": "refinement."},
             ],
         }
 
@@ -1136,7 +1144,11 @@ class TestStableTS:
             "Stabilization not applied; original transcription kept"
             not in result.output
         )
-        assert output_path.is_file()
+        assert "Timestamps stabilized" not in result.output
+        exported = json.loads(output_path.read_text(encoding="utf-8"))
+        assert exported["stabilized"] is False
+        for key in ("text", "chunks", "segments"):
+            assert exported[key] == expected[key]
 
 
 class TestDebugErrorHandling:
