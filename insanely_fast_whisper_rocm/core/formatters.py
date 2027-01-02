@@ -76,6 +76,13 @@ def _is_dotted_token_boundary(left: str, right: str) -> bool:
         True when the fragments likely share a dotted token.
     """
     token = left.rsplit(maxsplit=1)[-1]
+    # Opening punctuation belongs to the surrounding prose, not the token.
+    start = 0
+    while start < len(token) and (
+        token[start] in "\"'<" or unicodedata.category(token[start]) in {"Ps", "Pi"}
+    ):
+        start += 1
+    token = token[start:]
     # Consecutive single-letter dotted abbreviations (e.g. or U.S.).
     if re.fullmatch(r"(?:[A-Za-z]\.)+", token) and re.match(r"[A-Za-z]\.", right):
         return True
@@ -85,7 +92,17 @@ def _is_dotted_token_boundary(left: str, right: str) -> bool:
     if token == "www." or host:
         # A standalone host label (or one followed by URL syntax) can extend
         # an explicit URL without needing an exhaustive suffix allowlist.
-        continuation = re.match(r"[A-Za-z0-9-]{1,63}(?=$|[./:?#])", right)
+        label = re.match(r"[A-Za-z0-9-]{1,63}", right)
+        if label:
+            next_character = right[label.end() : label.end() + 1]
+            # Closing prose punctuation may immediately follow a URL label.
+            continuation = (
+                not next_character
+                or next_character in "./:?#,;!?\"'>"
+                or unicodedata.category(next_character) in {"Pe", "Pf"}
+            )
+        else:
+            continuation = False
         if continuation:
             if not host:
                 return True
