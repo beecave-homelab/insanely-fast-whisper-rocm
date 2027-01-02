@@ -12,6 +12,7 @@ import logging
 import threading
 import time
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -101,6 +102,7 @@ class FileHandlingConfig:
 
     save_transcriptions: bool = True
     temp_uploads_dir: str = DEFAULT_TRANSCRIPTS_DIR
+    pipeline_cache_dir: str | None = None
 
 
 def _prepare_temp_downloadable_file(
@@ -520,6 +522,7 @@ def transcribe(
                 warning_callback=_warning_callback,
                 save_transcriptions=file_config.save_transcriptions,
                 output_dir=file_config.temp_uploads_dir,
+                pipeline_cache_dir=file_config.pipeline_cache_dir,
             )
         except OutOfMemoryError as oom:
             is_cpu_oom = (oom.device or "").lower().startswith("cpu")
@@ -757,6 +760,8 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
     transcription_config: TranscriptionConfig,
     file_handling_config: FileHandlingConfig,
     progress_tracker: gr.Progress | None = None,
+    *,
+    on_failure: Callable[[], None] | None = None,
 ) -> tuple[
     str,
     str,
@@ -777,6 +782,7 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
         transcription_config: Configuration for transcription.
         file_handling_config: Configuration for file handling.
         progress_tracker: Optional progress tracker for real-time progress updates.
+        on_failure: Optional callback when no file transcribes successfully.
 
     Returns:
         Tuple of Gradio UI component updates for status, transcription output,
@@ -907,6 +913,8 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
                 ensure_ascii=False,
             )
             raw_result_state_val = None
+            if on_failure is not None:
+                on_failure()
             return (
                 status_output_val,
                 transcription_output_val,
@@ -962,6 +970,8 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
                 ensure_ascii=False,
             )
             raw_result_state_val = None
+            if on_failure is not None:
+                on_failure()
             return (
                 status_output_val,
                 transcription_output_val,
@@ -974,6 +984,8 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
             )
 
     if not all_results_data:
+        if on_failure is not None:
+            on_failure()
         return (
             "No files processed.",
             "No files processed.",
@@ -1006,6 +1018,8 @@ def process_transcription_request(  # pylint: disable=too-many-locals, too-many-
             ensure_ascii=False,
         )
         raw_result_state_val = None
+        if on_failure is not None:
+            on_failure()
         return (
             f"All {num_files} files failed.",
             transcription_output_val,

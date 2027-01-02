@@ -265,3 +265,22 @@ def test_diarization_timeout__parses_with_safe_default(
         assert constants_module.DIARIZATION_FFMPEG_TIMEOUT_SECONDS == expected
         if value in ("invalid", ""):
             assert "Invalid DIARIZATION_FFMPEG_TIMEOUT_SECONDS" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    [(None, 3600), ("90", 90), ("0", 3600), ("-4", 3600), ("invalid", 3600)],
+)
+def test_webui_job_retention__parses_with_safe_default(
+    value: str | None,
+    expected: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The browser job retention can be overridden and defaults safely."""
+    with monkeypatch.context() as patcher:
+        patcher.delenv("WHISPER_WEBUI_JOB_RETENTION_SECONDS", raising=False)
+        if value is not None:
+            patcher.setenv("WHISPER_WEBUI_JOB_RETENTION_SECONDS", value)
+        with patch("dotenv.load_dotenv"):
+            reload(constants_module)
+        assert constants_module.WEBUI_JOB_RETENTION_SECONDS == expected
