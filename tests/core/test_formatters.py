@@ -35,6 +35,153 @@ class TestTxtFormatter:
         }
         assert TxtFormatter.format(result) == "Hello world!"
 
+    @pytest.mark.parametrize("key", ["segments", "chunks", "diarized"])
+    @pytest.mark.parametrize(
+        ("fragments", "expected"),
+        [
+            (["Hello.", "World!"], "Hello. World!"),
+            (["Hello.", "world!"], "Hello. world!"),
+            (["Visit example.", "com"], "Visit example.com"),
+            (["Visit https://docs.github.", "io"], "Visit https://docs.github.io"),
+            (
+                ["Visit https://example.com/report.", "pdf"],
+                "Visit https://example.com/report.pdf",
+            ),
+            (
+                ["Visit https://example.com/report.", "pdf?download=1"],
+                "Visit https://example.com/report.pdf?download=1",
+            ),
+            (
+                ["Visit https://example.com/archive.tar.", "gz"],
+                "Visit https://example.com/archive.tar.gz",
+            ),
+            (
+                ["Visit (https://example.com/report.", "pdf)"],
+                "Visit (https://example.com/report.pdf)",
+            ),
+            (
+                ["Visit https://example.com/report.", "and go"],
+                "Visit https://example.com/report. and go",
+            ),
+            (
+                ["Visit https://example.com/report.pdf.", "and"],
+                "Visit https://example.com/report.pdf. and",
+            ),
+            (["Read www.example.com/data.", "json"], "Read www.example.com/data.json"),
+            (["Visit https://example.", "co.", "uk"], "Visit https://example.co.uk"),
+            (["Visit www.docs.github.", "io"], "Visit www.docs.github.io"),
+            (["Visit https://example.com.", "and"], "Visit https://example.com. and"),
+            (
+                ["Visit https://docs.github.io.", "next"],
+                "Visit https://docs.github.io. next",
+            ),
+            (["Visit example.", "net"], "Visit example.net"),
+            (["Het is klaar.", "de volgende"], "Het is klaar. de volgende"),
+            (["Het is klaar.", "net op tijd"], "Het is klaar. net op tijd"),
+            (
+                ["Visit https://example.com.", "and go"],
+                "Visit https://example.com. and go",
+            ),
+            (["Go to https://example.", "net/path"], "Go to https://example.net/path"),
+            (["e.", "g.", " this"], "e.g. this"),
+            (["(e.", "g.", " this)"], "(e.g. this)"),
+            (['"U.', "S.", ' Army"'], '"U.S. Army"'),
+            (["[e.", "g.", " this]"], "[e.g. this]"),
+            (["“U.", "S.", " Army”"], "“U.S. Army”"),
+            (["(https://example.", "museum)"], "(https://example.museum)"),
+            (['"https://docs.github.', 'io"'], '"https://docs.github.io"'),
+            (["U.", "S.", "Army"], "U.S. Army"),
+            (["U.", "S", ".", " Army"], "U.S. Army"),
+            (["U.", "S", ".", "Army"], "U.S. Army"),
+            (["e.", "g", ". this"], "e.g. this"),
+            (["(U.", "S", ".", " Army)"], "(U.S. Army)"),
+            (["End.", "S", ".", " Next"], "End. S. Next"),
+            (["Dr.", "Smith"], "Dr. Smith"),
+            (["Hello", ",", "world!"], "Hello, world!"),
+            (["Één?", "Ja!"], "Één? Ja!"),
+            (["Hello?", "World"], "Hello? World"),
+            (
+                ["Visit https://example.com/search?", "q=test"],
+                "Visit https://example.com/search?q=test",
+            ),
+            (
+                ["Visit (https://example.com/search?", "q=test&lang=nl)"],
+                "Visit (https://example.com/search?q=test&lang=nl)",
+            ),
+            (
+                ["Open www.example.com/search?", "query%20key=value"],
+                "Open www.example.com/search?query%20key=value",
+            ),
+            (
+                ["Visit https://example.com?", "q=test"],
+                "Visit https://example.com?q=test",
+            ),
+            (
+                ["Did you visit https://example.com/search?", "Yes"],
+                "Did you visit https://example.com/search? Yes",
+            ),
+            (["What?", "q=test"], "What? q=test"),
+            (["3.", "15"], "3.15"),
+            (["你", "好.", "世界"], "你好.世界"),
+            (["你好。", "世界"], "你好。世界"),
+            (["Hello!", "?"], "Hello!?"),
+        ],
+    )
+    def test_txt_formatter__punctuation_fragment_boundaries(
+        self, key: str, fragments: list[str], expected: str
+    ) -> None:
+        """Keep Latin clause boundaries, decimals, and CJK text readable."""
+        if key == "diarized":
+            result = {
+                "diarized": True,
+                "chunks": [
+                    {"text": text, "speaker": "SPEAKER_00"} for text in fragments
+                ],
+            }
+            expected = f"[SPEAKER_00] {expected}"
+        else:
+            result = {"text": "", key: [{"text": text} for text in fragments]}
+        assert TxtFormatter.format(result) == expected
+
+    def test_txt_formatter__bounded_join_context(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Do not scan the accumulated transcript at each fragment boundary."""
+        observed_sizes: list[int] = []
+        original = formatters._needs_fragment_separator
+
+        def observe(left: str, right: str, preceding_character: str) -> bool:
+            observed_sizes.append(len(left))
+            return original(left, right, preceding_character)
+
+        monkeypatch.setattr(formatters, "_needs_fragment_separator", observe)
+        fragments = ["This is an ordinary sentence."] * 4000
+        assert TxtFormatter._join_fragments(fragments) == " ".join(fragments)
+        assert len(observed_sizes) == len(fragments)
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        fragments = ["Hello"] + ["."] * 4096 + ["World"]
+        assert (
+            TxtFormatter._join_fragments(fragments) == "Hello" + "." * 4096 + " World"
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        url_fragments = ["Visit https://example.com/search?", "q=test"] * 4096
+        assert TxtFormatter._join_fragments(url_fragments) == " ".join(
+            ["Visit https://example.com/search?q=test"] * 4096
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        initialisms = ["U.", "S", ".", " Army"] * 4096
+        assert TxtFormatter._join_fragments(initialisms) == " ".join(
+            ["U.S. Army"] * 4096
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        fragments = ["你"] * 4096
+        assert TxtFormatter._join_fragments(fragments) == "".join(fragments)
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+
     def test_txt_formatter__null_text_recovers_fragments(self) -> None:
         """Treat null aggregate text as missing and recover useful fragments."""
         result = {"text": None, "chunks": [{"text": "Hello"}, {"text": " world!"}]}

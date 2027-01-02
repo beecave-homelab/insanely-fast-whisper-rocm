@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import mimetypes
 import re
 import unicodedata
 from typing import Any
@@ -59,12 +60,97 @@ def _is_cjk_character(character: str) -> bool:
     ))
 
 
-def _needs_fragment_separator(left: str, right: str) -> bool:
+# DNS hostnames are limited to 253 characters. Retain a small, fixed suffix
+# (including the scheme) rather than repeatedly scanning the full transcript.
+_FRAGMENT_CONTEXT_LIMIT = 272
+_FRAGMENT_PUNCTUATION = ".,;:!?"
+_FAMILIAR_DOMAIN_ENDINGS = frozenset({"com", "org", "net", "edu", "gov", "nl"})
+
+
+def _last_fragment_token(left: str) -> str:
+    """Extract the last token from the bounded suffix, excluding opening punctuation.
+
+    Returns:
+        Last token without leading opening punctuation.
+    """
+    token = left.rsplit(maxsplit=1)[-1]
+    # Opening punctuation belongs to the surrounding prose, not the token.
+    start = 0
+    while start < len(token) and (
+        token[start] in "\"'<" or unicodedata.category(token[start]) in {"Ps", "Pi"}
+    ):
+        start += 1
+    return token[start:]
+
+
+def _is_dotted_token_boundary(left: str, right: str) -> bool:
+    """Recognize likely internal dots rather than sentence punctuation.
+
+    This is deliberately a small heuristic: fragmented text does not always
+    reveal whether a period is a sentence boundary or part of a token.
+
+    Returns:
+        True when the fragments likely share a dotted token.
+    """
+    token = _last_fragment_token(left)
+    # Consecutive single-letter dotted abbreviations (e.g. or U.S.).
+    if re.fullmatch(r"(?:[A-Za-z]\.)+", token) and re.match(r"[A-Za-z]\.", right):
+        return True
+    host = re.fullmatch(
+        r"(?:https?://|www\.)([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)\.", token
+    )
+    if token == "www." or host:
+        # A standalone host label (or one followed by URL syntax) can extend
+        # an explicit URL without needing an exhaustive suffix allowlist.
+        label = re.match(r"[A-Za-z0-9-]{1,63}", right)
+        if label:
+            next_character = right[label.end() : label.end() + 1]
+            # Closing prose punctuation may immediately follow a URL label.
+            continuation = (
+                not next_character
+                or next_character in "./:?#,;!?\"'>"
+                or unicodedata.category(next_character) in {"Pe", "Pf"}
+            )
+        else:
+            continuation = False
+        if continuation:
+            if not host:
+                return True
+            labels = host.group(1).lower().split(".")
+            ending = labels[-1]
+            # Prefer a sentence boundary after a recognizable completed host.
+            # The co.uk-style country suffix can still follow an incomplete co.
+            if len(labels) > 1 and (
+                ending in _FAMILIAR_DOMAIN_ENDINGS
+                or (len(ending) == 2 and ending != "co")
+            ):
+                return False
+            return True
+    # A dotted filename component in an explicit URL path can continue with
+    # a known media/file extension, including compressed archives. Reuse the
+    # standard-library tables instead of growing a URL-extension allowlist.
+    # Unknown unspaced path components are ambiguous with following prose.
+    if re.fullmatch(r"(?:https?://|www\.)[^/\s?#]+/[^\s?#]+\.", token):
+        extension = re.match(r"[A-Za-z0-9]{1,16}(?![\w-])", right)
+        if extension:
+            suffix = f".{extension.group().lower()}"
+            if suffix in mimetypes.types_map or suffix in mimetypes.encodings_map:
+                return True
+    # Narrow recognition of familiar bare-domain endings. Ordinary prose
+    # such as Dutch "de" or "net" before another word remains separated.
+    return bool(
+        re.search(r"(?<![\w-])[a-z0-9][a-z0-9-]*\.$", token)
+        and re.match(r"(?:com|org|edu|gov|nl)\b|net(?=$|[./:?#,;!?])", right)
+    )
+
+
+def _needs_fragment_separator(left: str, right: str, preceding_character: str) -> bool:
     """Return whether adjacent ASR fragments need an inserted space.
 
     Args:
-        left: Text accumulated from preceding fragments.
+        left: Bounded suffix of the text accumulated from preceding fragments.
         right: The next fragment to append.
+        preceding_character: Last character before any trailing punctuation.
 
     Returns:
         Whether joining the fragments directly would merge separate words.
@@ -74,6 +160,29 @@ def _needs_fragment_separator(left: str, right: str) -> bool:
 
     left_character = left[-1]
     right_character = right[0]
+    if left_character == "." and _is_dotted_token_boundary(left, right):
+        return False
+    # A query delimiter on an explicit URL followed by a key=value parameter
+    # is not a prose question mark. Require the assignment to avoid merging
+    # ordinary words after a question (including questions ending in a URL).
+    if (
+        left_character == "?"
+        and re.match(r"[A-Za-z0-9._~%+-]{1,128}=", right)
+        and re.fullmatch(
+            r"(?:https?://|www\.)[^/\s?#]+(?:/[^\s?#]*)?\?",
+            _last_fragment_token(left),
+        )
+    ):
+        return False
+    # A missing space after Latin sentence/clause punctuation is a word
+    # boundary too. Avoid splitting numeric tokens (3.15) or CJK text.
+    if (
+        left_character in _FRAGMENT_PUNCTUATION
+        and unicodedata.name(right_character, "").startswith("LATIN")
+        and preceding_character
+        and unicodedata.name(preceding_character, "").startswith("LATIN")
+    ):
+        return True
     if not left_character.isalnum() or not right_character.isalnum():
         return False
 
@@ -322,13 +431,41 @@ class TxtFormatter(BaseFormatter):
         Returns:
             A normalized paragraph without spaces before punctuation.
         """
-        text = ""
-        for fragment in fragments:
-            if _needs_fragment_separator(text, fragment):
-                text += " "
-            text += fragment
-        text = text.strip()
-        return _normalize_punctuation_spacing(text)
+        parts: list[str] = []
+        suffix = ""
+        preceding_character = ""
+        for index, fragment in enumerate(fragments):
+            if not fragment:
+                continue
+            # A single-letter initialism may have its period in the next
+            # fragment. Preview just that character for the spacing decision.
+            # The actual fragments are still appended without modification.
+            boundary_fragment = fragment
+            if (
+                suffix.endswith(".")
+                and len(fragment) == 1
+                and fragment.isascii()
+                and fragment.isalpha()
+                and index + 1 < len(fragments)
+                and fragments[index + 1].startswith(".")
+            ):
+                boundary_fragment += "."
+            if _needs_fragment_separator(
+                suffix, boundary_fragment, preceding_character
+            ):
+                parts.append(" ")
+                suffix = ""
+                preceding_character = " "
+            parts.append(fragment)
+            suffix = (suffix + fragment[-_FRAGMENT_CONTEXT_LIMIT:])[
+                -_FRAGMENT_CONTEXT_LIMIT:
+            ]
+            # Preserve the last non-punctuation character even when a run of
+            # punctuation is longer than the bounded URL/abbreviation suffix.
+            preceding_character = (
+                fragment.rstrip(_FRAGMENT_PUNCTUATION)[-1:] or preceding_character
+            )
+        return _normalize_punctuation_spacing("".join(parts).strip())
 
     @classmethod
     def format(cls, result: dict[str, Any]) -> str:

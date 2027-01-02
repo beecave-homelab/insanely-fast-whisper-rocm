@@ -937,6 +937,9 @@ class TestStableTS:
             mock_stabilize.assert_called_once()
             call_args = mock_stabilize.call_args
             assert call_args[1]["demucs"] is True
+            assert "Timestamps stabilized" in result.output
+            assert "Demucs requested; execution not confirmed" in result.output
+            assert "Demucs vocals isolated" not in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -973,8 +976,179 @@ class TestStableTS:
             call_args = mock_stabilize.call_args
             assert call_args[1]["vad"] is True
             assert call_args[1]["vad_threshold"] == 0.5
+            assert "Timestamps stabilized" in result.output
+            assert (
+                "VAD requested (threshold=0.5); execution not confirmed"
+                in result.output
+            )
+            assert "VAD applied" not in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
+
+    @pytest.mark.parametrize("quiet", [False, True])
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_compatibility_retry_does_not_claim_optional_stages(
+        self,
+        mock_process: Mock,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        quiet: bool,
+    ) -> None:
+        """An accepted retry without optional keywords proves only refinement."""
+        from insanely_fast_whisper_rocm.core.integrations import stable_ts
+
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        mock_process.return_value = {
+            "text": "Hello world.",
+            "chunks": [{"text": "Hello world.", "timestamp": (0.0, 3.0)}],
+            "runtime_seconds": 1.0,
+        }
+        calls: list[str] = []
+
+        def legacy_postprocess(
+            _converted: dict[str, Any], *, audio: str
+        ) -> dict[str, Any]:
+            calls.append(audio)
+            return {
+                "text": "Hello world.",
+                "segments": [{"text": "Hello world.", "start": 0.0, "end": 3.0}],
+            }
+
+        monkeypatch.setattr(stable_ts, "stable_whisper", Mock())
+        monkeypatch.setattr(stable_ts, "_postprocess", legacy_postprocess)
+        monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
+        monkeypatch.chdir(tmp_path)
+        args = ["transcribe", str(source), "--stabilize", "--demucs", "--vad"]
+        if quiet:
+            args.append("--quiet")
+        result = self.runner.invoke(cli, args)
+        assert result.exit_code == 0
+        assert calls == [str(source.resolve())]
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert ("Timestamps stabilized" in result.output) is not quiet
+        assert ("Demucs requested" in result.output) is not quiet
+        assert ("VAD requested" in result.output) is not quiet
+        assert ("execution not confirmed" in result.output) is not quiet
+        assert len(list(tmp_path.rglob("*.json"))) == 1
+
+    @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_skipped_shows_not_applied_notice(
+        self, mock_process: Mock, mock_stabilize: Mock, tmp_path: Path
+    ) -> None:
+        """Skipped stabilization reports 'not applied', not corruption.
+
+        Regression (PR #92 follow-up SF-1): when stabilization is skipped
+        because the refinement yields no usable timestamps, the CLI returned
+        the original tuple-timestamped result and ran the corruption
+        heuristic on it, wrongly warning about "corrupted timestamps". The
+        truthful notice must be shown instead.
+        """
+        original_result = {
+            "text": "Hello world.",
+            "chunks": [
+                {"text": " Hello", "timestamp": (None, None)},
+                {"text": " world.", "timestamp": (None, None)},
+            ],
+            "segments": [
+                {"start": None, "end": None, "text": " Hello"},
+                {"start": None, "end": None, "text": " world."},
+            ],
+            "runtime_seconds": 1.0,
+        }
+        expected = json.loads(json.dumps(original_result))
+        mock_process.return_value = original_result
+        # Skipped stabilization: the original result is returned unchanged,
+        # with no "stabilized" key set, as core.stable_ts does.
+        mock_stabilize.side_effect = lambda res, **_kw: res
+
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        output_path = tmp_path / "result.json"
+
+        result = self.runner.invoke(
+            cli,
+            [
+                "transcribe",
+                str(source),
+                "--stabilize",
+                "--demucs",
+                "--vad",
+                "--export-format",
+                "json",
+                "--output",
+                str(output_path),
+            ],
+        )
+        assert result.exit_code == 0
+        mock_stabilize.assert_called_once()
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert "Stabilization not applied; original transcription kept" in result.output
+        assert "corrupted timestamps" not in result.output
+        assert "Timestamps stabilized" not in result.output
+        exported = json.loads(output_path.read_text(encoding="utf-8"))
+        assert exported["stabilized"] is False
+        for key in ("text", "chunks", "segments"):
+            assert exported[key] == expected[key]
+
+    @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_corrupt_refinement_shows_corruption_warning(
+        self, mock_process: Mock, mock_stabilize: Mock, tmp_path: Path
+    ) -> None:
+        """A produced but corrupt refinement still warns about corruption."""
+        original_result = {
+            "text": "Hello world.",
+            "chunks": [{"text": "Hello world.", "timestamp": (0.0, 3.0)}],
+            "segments": [{"start": 0.0, "end": 3.0, "text": "Hello world."}],
+            "runtime_seconds": 1.0,
+        }
+        expected = json.loads(json.dumps(original_result))
+        mock_process.return_value = original_result
+        mock_stabilize.return_value = {
+            "text": "Corrupt refinement.",
+            "stabilized": True,
+            "segments": [
+                {"start": 0.0, "end": 1.0, "text": "Corrupt"},
+                {"start": 0.0, "end": 1.0, "text": "refinement."},
+            ],
+        }
+
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        output_path = tmp_path / "result.json"
+
+        result = self.runner.invoke(
+            cli,
+            [
+                "transcribe",
+                str(source),
+                "--stabilize",
+                "--demucs",
+                "--vad",
+                "--export-format",
+                "json",
+                "--output",
+                str(output_path),
+            ],
+        )
+        assert result.exit_code == 0
+        mock_stabilize.assert_called_once()
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert "corrupted timestamps" in result.output
+        assert (
+            "Stabilization not applied; original transcription kept"
+            not in result.output
+        )
+        assert "Timestamps stabilized" not in result.output
+        exported = json.loads(output_path.read_text(encoding="utf-8"))
+        assert exported["stabilized"] is False
+        for key in ("text", "chunks", "segments"):
+            assert exported[key] == expected[key]
 
 
 class TestDebugErrorHandling:
