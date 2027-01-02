@@ -513,20 +513,32 @@ def _run_task(
                     )
                     _ensure_not_cancelled()
 
-                if stabilized_result and _is_stabilization_corrupt(
-                    stabilized_result.get("segments", [])
-                ):
+                # Truthful status: only a refinement that ran and validated
+                # counts as stabilized. A returned-but-corrupt refinement
+                # falls back; a skipped refinement (missing timestamps, no
+                # usable segments, rejected refinement) is reported as
+                # "not applied" instead of claiming corruption.
+                refined = bool(stabilized_result) and (
+                    stabilized_result.get("stabilized") is True
+                )
+                if not refined:
+                    if not quiet:
+                        click.secho(
+                            "Stabilization not applied; original transcription"
+                            + " kept.",
+                            fg="yellow",
+                        )
+                    result = {**original_result, "stabilized": False}
+                elif _is_stabilization_corrupt(stabilized_result.get("segments", [])):
                     if not quiet:
                         click.secho(
                             "⚠️  Stabilization produced corrupted timestamps."
                             + " Falling back to original.",
                             fg="yellow",
                         )
-                    result = original_result
-                elif stabilized_result:
+                    result = {**original_result, "stabilized": False}
+                else:
                     result = stabilized_result
-                # If stabilization failed and returned None, result remains
-                # original_result
                 # Emit granular completion lines instead of a generic message
                 if demucs:
                     reporter.on_postprocess_finished("demucs")

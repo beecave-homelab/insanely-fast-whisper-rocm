@@ -976,6 +976,90 @@ class TestStableTS:
         finally:
             tmp_path.unlink(missing_ok=True)
 
+    @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_skipped_shows_not_applied_notice(
+        self, mock_process: Mock, mock_stabilize: Mock
+    ) -> None:
+        """Skipped stabilization reports 'not applied', not corruption.
+
+        Regression (PR #92 follow-up SF-1): when stabilization is skipped
+        because the refinement yields no usable timestamps, the CLI returned
+        the original tuple-timestamped result and ran the corruption
+        heuristic on it, wrongly warning about "corrupted timestamps". The
+        truthful notice must be shown instead.
+        """
+        original_result = {
+            "text": "Hello world.",
+            "chunks": [
+                {"text": " Hello", "timestamp": (None, None)},
+                {"text": " world.", "timestamp": (None, None)},
+            ],
+            "segments": [
+                {"start": None, "end": None, "text": " Hello"},
+                {"start": None, "end": None, "text": " world."},
+            ],
+            "runtime_seconds": 1.0,
+        }
+        mock_process.return_value = original_result
+        # Skipped stabilization: the original result is returned unchanged,
+        # with no "stabilized" key set, as core.stable_ts does.
+        mock_stabilize.side_effect = lambda res, **_kw: res
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+
+        try:
+            result = self.runner.invoke(
+                cli, ["transcribe", str(tmp_path), "--stabilize"]
+            )
+            assert result.exit_code == 0
+            mock_stabilize.assert_called_once()
+            assert (
+                "Stabilization not applied; original transcription kept"
+                in result.output
+            )
+            assert "corrupted timestamps" not in result.output
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
+    @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_corrupt_refinement_shows_corruption_warning(
+        self, mock_process: Mock, mock_stabilize: Mock
+    ) -> None:
+        """A produced but corrupt refinement still warns about corruption."""
+        mock_process.return_value = {
+            "text": "Hello world.",
+            "chunks": [],
+            "runtime_seconds": 1.0,
+        }
+        mock_stabilize.return_value = {
+            "text": "Hello world.",
+            "stabilized": True,
+            "segments": [
+                {"start": 0.0, "end": 1.0, "text": "Hello"},
+                {"start": 0.0, "end": 1.0, "text": "world."},
+            ],
+        }
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+
+        try:
+            result = self.runner.invoke(
+                cli, ["transcribe", str(tmp_path), "--stabilize"]
+            )
+            assert result.exit_code == 0
+            mock_stabilize.assert_called_once()
+            assert "corrupted timestamps" in result.output
+            assert (
+                "Stabilization not applied; original transcription kept"
+                not in result.output
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
+
 
 class TestDebugErrorHandling:
     """Test debug mode error logging."""
