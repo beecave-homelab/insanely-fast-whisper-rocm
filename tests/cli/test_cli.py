@@ -937,7 +937,9 @@ class TestStableTS:
             mock_stabilize.assert_called_once()
             call_args = mock_stabilize.call_args
             assert call_args[1]["demucs"] is True
-            assert "Demucs vocals isolated" in result.output
+            assert "Timestamps stabilized" in result.output
+            assert "Demucs requested; execution not confirmed" in result.output
+            assert "Demucs vocals isolated" not in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -974,9 +976,54 @@ class TestStableTS:
             call_args = mock_stabilize.call_args
             assert call_args[1]["vad"] is True
             assert call_args[1]["vad_threshold"] == 0.5
-            assert "VAD applied (threshold=0.5)" in result.output
+            assert "Timestamps stabilized" in result.output
+            assert (
+                "VAD requested (threshold=0.5); execution not confirmed"
+                in result.output
+            )
+            assert "VAD applied" not in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
+
+    @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
+    def test_stabilize_compatibility_retry_does_not_claim_optional_stages(
+        self, mock_process: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """An accepted retry without optional keywords proves only refinement."""
+        from insanely_fast_whisper_rocm.core.integrations import stable_ts
+
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        mock_process.return_value = {
+            "text": "Hello world.",
+            "chunks": [{"text": "Hello world.", "timestamp": (0.0, 3.0)}],
+            "runtime_seconds": 1.0,
+        }
+        calls: list[str] = []
+
+        def legacy_postprocess(
+            _converted: dict[str, Any], *, audio: str
+        ) -> dict[str, Any]:
+            calls.append(audio)
+            return {
+                "text": "Hello world.",
+                "segments": [{"text": "Hello world.", "start": 0.0, "end": 3.0}],
+            }
+
+        monkeypatch.setattr(stable_ts, "stable_whisper", Mock())
+        monkeypatch.setattr(stable_ts, "_postprocess", legacy_postprocess)
+        monkeypatch.setattr(stable_ts, "_postprocess_alt", None)
+        result = self.runner.invoke(
+            cli, ["transcribe", str(source), "--stabilize", "--demucs", "--vad"]
+        )
+        assert result.exit_code == 0
+        assert calls == [str(source.resolve())]
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert "Timestamps stabilized" in result.output
+        assert "Demucs requested" in result.output
+        assert "VAD requested" in result.output
+        assert "execution not confirmed" in result.output
 
     @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")

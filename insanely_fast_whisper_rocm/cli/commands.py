@@ -539,13 +539,17 @@ def _run_task(
                     result = {**original_result, "stabilized": False}
                 else:
                     result = stabilized_result
-                    # Report only post-processing from an accepted refinement.
-                    if demucs:
-                        reporter.on_postprocess_finished("demucs")
-                    if vad:
-                        reporter.on_postprocess_finished(
-                            f"vad threshold={vad_threshold}"
-                        )
+                    # stable-ts confirms refinement, not each optional stage.
+                    # Compatibility retries may omit the requested keywords.
+                    reporter.on_postprocess_finished("stable-ts")
+                    if progress_enabled and not quiet:
+                        if demucs:
+                            click.echo("Demucs requested; execution not confirmed.")
+                        if vad:
+                            click.echo(
+                                f"VAD requested (threshold={vad_threshold}); "
+                                "execution not confirmed."
+                            )
             except RuntimeError as exc:
                 if not quiet:
                     click.secho(
