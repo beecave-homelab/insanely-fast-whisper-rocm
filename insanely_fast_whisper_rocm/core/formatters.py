@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import mimetypes
 import re
 import unicodedata
 from typing import Any
@@ -116,6 +117,16 @@ def _is_dotted_token_boundary(left: str, right: str) -> bool:
             ):
                 return False
             return True
+    # A dotted filename component in an explicit URL path can continue with
+    # a known media/file extension, including compressed archives. Reuse the
+    # standard-library tables instead of growing a URL-extension allowlist.
+    # Unknown unspaced path components are ambiguous with following prose.
+    if re.fullmatch(r"(?:https?://|www\.)[^/\s?#]+/[^\s?#]+\.", token):
+        extension = re.match(r"[A-Za-z0-9]{1,16}(?![\w-])", right)
+        if extension:
+            suffix = f".{extension.group().lower()}"
+            if suffix in mimetypes.types_map or suffix in mimetypes.encodings_map:
+                return True
     # Narrow recognition of familiar bare-domain endings. Ordinary prose
     # such as Dutch "de" or "net" before another word remains separated.
     return bool(

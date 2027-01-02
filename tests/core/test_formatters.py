@@ -43,6 +43,31 @@ class TestTxtFormatter:
             (["Hello.", "world!"], "Hello. world!"),
             (["Visit example.", "com"], "Visit example.com"),
             (["Visit https://docs.github.", "io"], "Visit https://docs.github.io"),
+            (
+                ["Visit https://example.com/report.", "pdf"],
+                "Visit https://example.com/report.pdf",
+            ),
+            (
+                ["Visit https://example.com/report.", "pdf?download=1"],
+                "Visit https://example.com/report.pdf?download=1",
+            ),
+            (
+                ["Visit https://example.com/archive.tar.", "gz"],
+                "Visit https://example.com/archive.tar.gz",
+            ),
+            (
+                ["Visit (https://example.com/report.", "pdf)"],
+                "Visit (https://example.com/report.pdf)",
+            ),
+            (
+                ["Visit https://example.com/report.", "and go"],
+                "Visit https://example.com/report. and go",
+            ),
+            (
+                ["Visit https://example.com/report.pdf.", "and"],
+                "Visit https://example.com/report.pdf. and",
+            ),
+            (["Read www.example.com/data.", "json"], "Read www.example.com/data.json"),
             (["Visit https://example.", "co.", "uk"], "Visit https://example.co.uk"),
             (["Visit www.docs.github.", "io"], "Visit www.docs.github.io"),
             (["Visit https://example.com.", "and"], "Visit https://example.com. and"),
