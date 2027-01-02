@@ -937,6 +937,7 @@ class TestStableTS:
             mock_stabilize.assert_called_once()
             call_args = mock_stabilize.call_args
             assert call_args[1]["demucs"] is True
+            assert "Demucs vocals isolated" in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -973,6 +974,7 @@ class TestStableTS:
             call_args = mock_stabilize.call_args
             assert call_args[1]["vad"] is True
             assert call_args[1]["vad_threshold"] == 0.5
+            assert "VAD applied (threshold=0.5)" in result.output
         finally:
             tmp_path.unlink(missing_ok=True)
 
@@ -1011,10 +1013,12 @@ class TestStableTS:
 
         try:
             result = self.runner.invoke(
-                cli, ["transcribe", str(tmp_path), "--stabilize"]
+                cli, ["transcribe", str(tmp_path), "--stabilize", "--demucs", "--vad"]
             )
             assert result.exit_code == 0
             mock_stabilize.assert_called_once()
+            assert "Demucs vocals isolated" not in result.output
+            assert "VAD applied" not in result.output
             assert (
                 "Stabilization not applied; original transcription kept"
                 in result.output
@@ -1048,10 +1052,12 @@ class TestStableTS:
 
         try:
             result = self.runner.invoke(
-                cli, ["transcribe", str(tmp_path), "--stabilize"]
+                cli, ["transcribe", str(tmp_path), "--stabilize", "--demucs", "--vad"]
             )
             assert result.exit_code == 0
             mock_stabilize.assert_called_once()
+            assert "Demucs vocals isolated" not in result.output
+            assert "VAD applied" not in result.output
             assert "corrupted timestamps" in result.output
             assert (
                 "Stabilization not applied; original transcription kept"

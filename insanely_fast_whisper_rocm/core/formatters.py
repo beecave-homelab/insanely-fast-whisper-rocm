@@ -74,6 +74,16 @@ def _needs_fragment_separator(left: str, right: str) -> bool:
 
     left_character = left[-1]
     right_character = right[0]
+    # A missing space after Latin sentence/clause punctuation is a word
+    # boundary too. Avoid splitting numeric tokens (3.15) or CJK text.
+    if left_character in ".,;:!?" and unicodedata.name(right_character, "").startswith(
+        "LATIN"
+    ):
+        preceding_text = left.rstrip(".,;:!?")
+        if preceding_text and unicodedata.name(preceding_text[-1], "").startswith(
+            "LATIN"
+        ):
+            return True
     if not left_character.isalnum() or not right_character.isalnum():
         return False
 

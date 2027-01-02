@@ -35,6 +35,26 @@ class TestTxtFormatter:
         }
         assert TxtFormatter.format(result) == "Hello world!"
 
+    @pytest.mark.parametrize("key", ["segments", "chunks"])
+    @pytest.mark.parametrize(
+        ("fragments", "expected"),
+        [
+            (["Hello.", "World!"], "Hello. World!"),
+            (["Hello", ",", "world!"], "Hello, world!"),
+            (["Één?", "Ja!"], "Één? Ja!"),
+            (["3.", "15"], "3.15"),
+            (["你", "好.", "世界"], "你好.世界"),
+            (["你好。", "世界"], "你好。世界"),
+            (["Hello!", "?"], "Hello!?"),
+        ],
+    )
+    def test_txt_formatter__punctuation_fragment_boundaries(
+        self, key: str, fragments: list[str], expected: str
+    ) -> None:
+        """Keep Latin clause boundaries, decimals, and CJK text readable."""
+        result = {"text": "", key: [{"text": text} for text in fragments]}
+        assert TxtFormatter.format(result) == expected
+
     def test_txt_formatter__null_text_recovers_fragments(self) -> None:
         """Treat null aggregate text as missing and recover useful fragments."""
         result = {"text": None, "chunks": [{"text": "Hello"}, {"text": " world!"}]}

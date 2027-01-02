@@ -539,11 +539,13 @@ def _run_task(
                     result = {**original_result, "stabilized": False}
                 else:
                     result = stabilized_result
-                # Emit granular completion lines instead of a generic message
-                if demucs:
-                    reporter.on_postprocess_finished("demucs")
-                if vad:
-                    reporter.on_postprocess_finished(f"vad threshold={vad_threshold}")
+                    # Report only post-processing from an accepted refinement.
+                    if demucs:
+                        reporter.on_postprocess_finished("demucs")
+                    if vad:
+                        reporter.on_postprocess_finished(
+                            f"vad threshold={vad_threshold}"
+                        )
             except RuntimeError as exc:
                 if not quiet:
                     click.secho(
