@@ -67,6 +67,22 @@ _FRAGMENT_PUNCTUATION = ".,;:!?"
 _FAMILIAR_DOMAIN_ENDINGS = frozenset({"com", "org", "net", "edu", "gov", "nl"})
 
 
+def _last_fragment_token(left: str) -> str:
+    """Extract the last token from the bounded suffix, excluding opening punctuation.
+
+    Returns:
+        Last token without leading opening punctuation.
+    """
+    token = left.rsplit(maxsplit=1)[-1]
+    # Opening punctuation belongs to the surrounding prose, not the token.
+    start = 0
+    while start < len(token) and (
+        token[start] in "\"'<" or unicodedata.category(token[start]) in {"Ps", "Pi"}
+    ):
+        start += 1
+    return token[start:]
+
+
 def _is_dotted_token_boundary(left: str, right: str) -> bool:
     """Recognize likely internal dots rather than sentence punctuation.
 
@@ -76,14 +92,7 @@ def _is_dotted_token_boundary(left: str, right: str) -> bool:
     Returns:
         True when the fragments likely share a dotted token.
     """
-    token = left.rsplit(maxsplit=1)[-1]
-    # Opening punctuation belongs to the surrounding prose, not the token.
-    start = 0
-    while start < len(token) and (
-        token[start] in "\"'<" or unicodedata.category(token[start]) in {"Ps", "Pi"}
-    ):
-        start += 1
-    token = token[start:]
+    token = _last_fragment_token(left)
     # Consecutive single-letter dotted abbreviations (e.g. or U.S.).
     if re.fullmatch(r"(?:[A-Za-z]\.)+", token) and re.match(r"[A-Za-z]\.", right):
         return True
@@ -152,6 +161,18 @@ def _needs_fragment_separator(left: str, right: str, preceding_character: str) -
     left_character = left[-1]
     right_character = right[0]
     if left_character == "." and _is_dotted_token_boundary(left, right):
+        return False
+    # A query delimiter on an explicit URL followed by a key=value parameter
+    # is not a prose question mark. Require the assignment to avoid merging
+    # ordinary words after a question (including questions ending in a URL).
+    if (
+        left_character == "?"
+        and re.match(r"[A-Za-z0-9._~%+-]{1,128}=", right)
+        and re.fullmatch(
+            r"(?:https?://|www\.)[^/\s?#]+(?:/[^\s?#]*)?\?",
+            _last_fragment_token(left),
+        )
+    ):
         return False
     # A missing space after Latin sentence/clause punctuation is a word
     # boundary too. Avoid splitting numeric tokens (3.15) or CJK text.

@@ -94,6 +94,28 @@ class TestTxtFormatter:
             (["Dr.", "Smith"], "Dr. Smith"),
             (["Hello", ",", "world!"], "Hello, world!"),
             (["Één?", "Ja!"], "Één? Ja!"),
+            (["Hello?", "World"], "Hello? World"),
+            (
+                ["Visit https://example.com/search?", "q=test"],
+                "Visit https://example.com/search?q=test",
+            ),
+            (
+                ["Visit (https://example.com/search?", "q=test&lang=nl)"],
+                "Visit (https://example.com/search?q=test&lang=nl)",
+            ),
+            (
+                ["Open www.example.com/search?", "query%20key=value"],
+                "Open www.example.com/search?query%20key=value",
+            ),
+            (
+                ["Visit https://example.com?", "q=test"],
+                "Visit https://example.com?q=test",
+            ),
+            (
+                ["Did you visit https://example.com/search?", "Yes"],
+                "Did you visit https://example.com/search? Yes",
+            ),
+            (["What?", "q=test"], "What? q=test"),
             (["3.", "15"], "3.15"),
             (["你", "好.", "世界"], "你好.世界"),
             (["你好。", "世界"], "你好。世界"),
@@ -136,6 +158,12 @@ class TestTxtFormatter:
         fragments = ["Hello"] + ["."] * 4096 + ["World"]
         assert (
             TxtFormatter._join_fragments(fragments) == "Hello" + "." * 4096 + " World"
+        )
+        assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
+        observed_sizes.clear()
+        url_fragments = ["Visit https://example.com/search?", "q=test"] * 4096
+        assert TxtFormatter._join_fragments(url_fragments) == " ".join(
+            ["Visit https://example.com/search?q=test"] * 4096
         )
         assert max(observed_sizes) <= formatters._FRAGMENT_CONTEXT_LIMIT
         observed_sizes.clear()

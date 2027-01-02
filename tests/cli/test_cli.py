@@ -1036,7 +1036,7 @@ class TestStableTS:
     @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
     def test_stabilize_skipped_shows_not_applied_notice(
-        self, mock_process: Mock, mock_stabilize: Mock
+        self, mock_process: Mock, mock_stabilize: Mock, tmp_path: Path
     ) -> None:
         """Skipped stabilization reports 'not applied', not corruption.
 
@@ -1063,29 +1063,36 @@ class TestStableTS:
         # with no "stabilized" key set, as core.stable_ts does.
         mock_stabilize.side_effect = lambda res, **_kw: res
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
-            tmp_path = Path(tmp_file.name)
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        output_path = tmp_path / "result.json"
 
-        try:
-            result = self.runner.invoke(
-                cli, ["transcribe", str(tmp_path), "--stabilize", "--demucs", "--vad"]
-            )
-            assert result.exit_code == 0
-            mock_stabilize.assert_called_once()
-            assert "Demucs vocals isolated" not in result.output
-            assert "VAD applied" not in result.output
-            assert (
-                "Stabilization not applied; original transcription kept"
-                in result.output
-            )
-            assert "corrupted timestamps" not in result.output
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        result = self.runner.invoke(
+            cli,
+            [
+                "transcribe",
+                str(source),
+                "--stabilize",
+                "--demucs",
+                "--vad",
+                "--export-format",
+                "json",
+                "--output",
+                str(output_path),
+            ],
+        )
+        assert result.exit_code == 0
+        mock_stabilize.assert_called_once()
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert "Stabilization not applied; original transcription kept" in result.output
+        assert "corrupted timestamps" not in result.output
+        assert output_path.is_file()
 
     @patch("insanely_fast_whisper_rocm.cli.commands.stabilize_timestamps")
     @patch("insanely_fast_whisper_rocm.cli.commands.cli_facade.process_audio")
     def test_stabilize_corrupt_refinement_shows_corruption_warning(
-        self, mock_process: Mock, mock_stabilize: Mock
+        self, mock_process: Mock, mock_stabilize: Mock, tmp_path: Path
     ) -> None:
         """A produced but corrupt refinement still warns about corruption."""
         mock_process.return_value = {
@@ -1102,24 +1109,34 @@ class TestStableTS:
             ],
         }
 
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tmp_file:
-            tmp_path = Path(tmp_file.name)
+        source = tmp_path / "sample.mp3"
+        source.touch()
+        output_path = tmp_path / "result.json"
 
-        try:
-            result = self.runner.invoke(
-                cli, ["transcribe", str(tmp_path), "--stabilize", "--demucs", "--vad"]
-            )
-            assert result.exit_code == 0
-            mock_stabilize.assert_called_once()
-            assert "Demucs vocals isolated" not in result.output
-            assert "VAD applied" not in result.output
-            assert "corrupted timestamps" in result.output
-            assert (
-                "Stabilization not applied; original transcription kept"
-                not in result.output
-            )
-        finally:
-            tmp_path.unlink(missing_ok=True)
+        result = self.runner.invoke(
+            cli,
+            [
+                "transcribe",
+                str(source),
+                "--stabilize",
+                "--demucs",
+                "--vad",
+                "--export-format",
+                "json",
+                "--output",
+                str(output_path),
+            ],
+        )
+        assert result.exit_code == 0
+        mock_stabilize.assert_called_once()
+        assert "Demucs vocals isolated" not in result.output
+        assert "VAD applied" not in result.output
+        assert "corrupted timestamps" in result.output
+        assert (
+            "Stabilization not applied; original transcription kept"
+            not in result.output
+        )
+        assert output_path.is_file()
 
 
 class TestDebugErrorHandling:
