@@ -149,7 +149,7 @@ def _apply_post_processing(
             result = stabilize_timestamps(
                 result, demucs=demucs, vad=vad, vad_threshold=vad_threshold
             )
-            result["stabilized"] = True
+            result["stabilized"] = result.get("stabilized") is True
         except Exception as stab_exc:  # noqa: BLE001
             logger.error("Stabilization failed: %s", stab_exc, exc_info=True)
             result["stabilized"] = False

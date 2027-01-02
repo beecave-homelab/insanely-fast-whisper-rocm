@@ -26,6 +26,29 @@ class TestTxtFormatter:
         result = {"text": ""}
         assert TxtFormatter.format(result) == ""
 
+    @pytest.mark.parametrize("key", ["segments", "chunks"])
+    def test_txt_formatter__empty_text_recovers_fragments(self, key: str) -> None:
+        """Recover readable text from fragments if the aggregate text is blank."""
+        result = {
+            "text": "  ",
+            key: [{"text": "Hello"}, {"text": " world"}, {"text": "!"}],
+        }
+        assert TxtFormatter.format(result) == "Hello world!"
+
+    def test_txt_formatter__null_text_recovers_fragments(self) -> None:
+        """Treat null aggregate text as missing and recover useful fragments."""
+        result = {"text": None, "chunks": [{"text": "Hello"}, {"text": " world!"}]}
+        assert TxtFormatter.format(result) == "Hello world!"
+
+    def test_txt_formatter__empty_segments_recovers_chunks(self) -> None:
+        """Fall back to chunks if stable segments have no usable text."""
+        result = {
+            "text": "",
+            "segments": [{"text": " "}],
+            "chunks": [{"text": "Hello"}, {"text": "world!"}],
+        }
+        assert TxtFormatter.format(result) == "Hello world!"
+
     def test_txt_formatter__missing_text_field(self) -> None:
         """TxtFormatter should handle missing text field."""
         result = {"chunks": []}

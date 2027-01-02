@@ -92,6 +92,40 @@ class TestTimestampFormatConversion:
         result = normalize_timestamp_format(data)
         assert result == data  # Should be unchanged
 
+    @pytest.mark.parametrize("with_chunks", [False, True])
+    def test_normalize_timestamp_format_tuple_segments(self, with_chunks: bool) -> None:
+        """Normalize HF tuple/list timestamps under segments, including aliased chunks."""
+        segments = [
+            {"text": "Hello", "timestamp": (0.0, 1.0), "speaker": "SPEAKER_00"},
+            {"text": " world", "timestamp": [1.0, 2.0]},
+            {"text": "bad", "timestamp": [2.0]},
+            {"text": "bad", "timestamp": [2.0, None]},
+        ]
+        data = {"text": "Hello world", "segments": segments}
+        if with_chunks:
+            data["chunks"] = segments
+
+        result = normalize_timestamp_format(data)
+
+        assert result["segments"] == [
+            {"text": "Hello", "start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+            {"text": " world", "start": 1.0, "end": 2.0},
+        ]
+        assert "chunks" not in result
+        assert "timestamp" in segments[0] and "start" not in segments[0]
+
+    def test_normalize_timestamp_format_empty_segments_falls_back_to_chunks(
+        self,
+    ) -> None:
+        """Retain usable chunks when the segments alias is empty."""
+        data = {
+            "segments": [],
+            "chunks": [{"text": "Hello", "timestamp": [0.0, 1.0]}],
+        }
+        assert normalize_timestamp_format(data) == {
+            "segments": [{"text": "Hello", "start": 0.0, "end": 1.0}],
+        }
+
     def test_extract_timestamps_from_tuple(self) -> None:
         """Test extracting timestamps from tuple format."""
         segment = {"text": "Hello", "timestamp": [0.0, 1.0]}
